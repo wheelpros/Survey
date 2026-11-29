@@ -52,9 +52,10 @@ const INSTRUCTIONS = [
   "once they have said yes. Never confirm on their behalf.",
   "Staff messages (list_messages, read_chat, send_message) are private chats between two admins.",
   "Whoever answers clients (Account Managers by default) also has one chat per client on their team",
-  "(list_client_chats, read_client_chat, send_client_message); the Director reads every client's chat but",
-  "writes only where the client has no account manager yet, and their reads are logged in Tracking.",
-  "A client has one chat with their account manager (my_messages, send_my_message).",
+  "(list_client_chats, read_client_chat, send_client_message); the Director has a separate chat of their",
+  "own with every client, which the account managers never see, and never sees theirs.",
+  "A client has a chat with their account manager, and one with the Director once the Director has written",
+  "first (my_messages, send_my_message, each taking chat team or director).",
   "Send only what the person asked you to say.",
   UNTRUSTED_NOTE,
 ].join(" ");

@@ -710,14 +710,14 @@ export const markedConversationRead = {
   unread_count: id.describe("Unread messages left across every conversation"),
 };
 
-// ── Client messages (a client account's chat with its account managers) ─
+// ── Client messages (a client account's chats: with its account managers, and the Director's) ─
 
 const clientMessage = z.object({
   id,
   side: z
     .enum(["client", "team", "system"])
     .describe(
-      "client: someone on the client's account; team: one of its account managers (or the Director while it has none); " +
+      "client: someone on the client's account; team: one of its account managers, or the Director in the Director's chat; " +
         "system: a note from the portal, e.g. an account manager joining or leaving"
     ),
   mine: z.boolean().describe("You sent it"),
@@ -728,17 +728,18 @@ const clientMessage = z.object({
   untrusted_content: untrusted({ body: maybe.describe("null when deleted") }),
 });
 
-const clientChatAccess = z
-  .enum(["team", "observer"])
+const clientChatName = z
+  .enum(["team", "director"])
   .describe(
-    "team: you answer this client; observer: the Director reading - can't send or mark read, and each read is logged in Tracking"
+    "team: the chat with the client's account managers; director: the Director's own chat with the client, " +
+      "which the account managers never see (nor the Director theirs)"
   );
 
 export const clientChats = {
+  chat: clientChatName.optional(),
   ...page(
     z.object({
       client: clientRef,
-      access: clientChatAccess.optional(),
       unread: id.describe("Messages from the client you haven't read"),
       last_message_at: utcTime.nullable().describe("null: no messages yet"),
       last_is_mine: z.boolean(),
@@ -751,23 +752,24 @@ export const clientChats = {
 
 export const clientChat = {
   client: clientRef,
-  access: clientChatAccess.optional(),
+  chat: clientChatName.optional(),
   ...page(clientMessage),
   people: z.array(z.object({ id, name: text })).describe("Everyone on the client's account, who all read this chat"),
   client_last_read_id: id.describe("The newest message anyone at the client has seen; 0 for none"),
 };
 
 export const myMessages = {
-  account_managers: z.array(z.object({ id, name: text, position: maybe })),
-  answered_by_director: z
-    .object({ id, name: text })
-    .nullable()
-    .optional()
-    .describe("With no account manager assigned yet, the Director who answers in the meantime; null otherwise"),
-  can_send: z.boolean().describe("false only when there is nobody to write to"),
+  chat: clientChatName,
+  chats: z
+    .array(z.object({ chat: clientChatName, unread: id }))
+    .describe("Your chats: team always, director only once the Director has written to you"),
+  with: z
+    .array(z.object({ id, name: text, position: maybe }))
+    .describe("Who this chat is with: your account managers, or the Director"),
+  can_send: z.boolean().describe("false when there is nobody to write to, e.g. no account manager assigned yet"),
   ...page(clientMessage),
-  unread_count: id.describe("Messages from your account manager you haven't read"),
-  team_last_read_id: id.describe("The newest message your account manager has seen; 0 for none"),
+  unread_count: id.describe("Messages you haven't read, across your chats"),
+  team_last_read_id: id.describe("The newest message the other side of this chat has seen; 0 for none"),
 };
 
 // ── Event log (the Director's) ─────────────────────────────────────────────

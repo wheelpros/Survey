@@ -124,7 +124,7 @@ describe("private server: a client's own assistant", () => {
     const c = await connect();
     const read = await c.callTool({ name: "my_messages", arguments: { limit: 5 } });
     expect(read.isError).toBeFalsy();
-    expect(read.structuredContent.account_managers[0].name).toBe("Amy");
+    expect(read.structuredContent.with[0].name).toBe("Amy");
     const sent = await c.callTool({ name: "send_my_message", arguments: { body: "Can we talk Friday?" } });
     expect(sent.content[0].text).toMatch(/^NOTHING HAS CHANGED YET/);
     const marked = await c.callTool({ name: "mark_my_messages_read", arguments: {} });

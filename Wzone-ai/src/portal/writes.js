@@ -450,9 +450,9 @@ export const WRITE_TOOLS = [
     title: "Messages: write to a client",
     description:
       "Sends a message from you in a client's chat on the portal's Messages page (read it first with " +
-      "read_client_chat). Only for clients you answer (list_client_chats, access 'team'); the Director can't write " +
-      "where the client has an account manager. Everyone on the client's account sees it, " +
-      "and so do its other account managers; they may be emailed if it stays unread. Write what the person asked you " +
+      "read_client_chat). Only for clients you answer (list_client_chats). Everyone on the client's account sees " +
+      "it, and so do its other account managers - or, from the Director, nobody but the client, who can reply once " +
+      "the Director has written first. They may be emailed if it stays unread. Write what the person asked you " +
       "to say - it goes out under their name." + TWO_STEP,
     input: {
       client: recordId("The client's id - from list_client_chats"),
@@ -935,11 +935,14 @@ export const WRITE_TOOLS = [
     scope: "self:write",
     title: "Message my account manager",
     description:
-      "Sends your account manager a message from you, in your account's chat on the portal's Messages page. " +
-      "Everyone on your account sees it. Until an account manager is assigned it goes to the Director, who answers " +
-      "in the meantime (my_messages says so). Write what the person asked you to say - it goes out under their name." +
-      TWO_STEP,
-    input: { body: z.string().min(1).max(2000).describe("The message, as it will appear") },
+      "Sends a message from you on the portal's Messages page: to your account manager (chat 'team', the default), " +
+      "or to the Director (chat 'director') - only once the Director has written to you first. Everyone on your " +
+      "account sees it. With no account manager assigned yet the team chat takes no messages (my_messages says so). " +
+      "Write what the person asked you to say - it goes out under their name." + TWO_STEP,
+    input: {
+      body: z.string().min(1).max(2000).describe("The message, as it will appear"),
+      chat: z.enum(["team", "director"]).optional().describe("team (the default) or director"),
+    },
   },
   // A client's team (self:write, account owner only)
   {
@@ -1143,8 +1146,7 @@ export function registerWriteTools(server, { auth, requestId, scopes }) {
       {
         title: "Messages: mark a client chat read",
         description:
-          "Marks a client's chat read for you, up to the latest message, and clears its unread count. Not for the " +
-          "Director on a chat they only read (access 'observer').",
+          "Marks a client's chat read for you, up to the latest message, and clears its unread count.",
         inputSchema: { client: recordId("The client's id - from list_client_chats") },
         outputSchema: S.markedConversationRead,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -1166,18 +1168,18 @@ export function registerWriteTools(server, { auth, requestId, scopes }) {
       "mark_my_messages_read",
       {
         title: "Mark my messages read",
-        description: "Marks your chat with your account manager read for you, up to the latest message. They see your side as Seen.",
-        inputSchema: {},
+        description: "Marks one of your chats read for you, up to the latest message: your account manager's (the default) or the Director's. They see your side as Seen.",
+        inputSchema: { chat: z.enum(["team", "director"]).optional().describe("team (the default) or director") },
         outputSchema: S.markedConversationRead,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
-      async () =>
+      async ({ chat }) =>
         portalCall({
           auth,
           requestId,
           tool: "mark_my_messages_read",
           path: "me/messages.php",
-          body: { read: true },
+          body: chat ? { read: true, chat } : { read: true },
           schema: z.object(S.markedConversationRead),
         })
     );

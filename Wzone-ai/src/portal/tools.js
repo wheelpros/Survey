@@ -558,10 +558,10 @@ export const READ_TOOLS = [
     description:
       "The Clients tab of the portal's Messages page: one chat per client you answer, the latest first, each with its " +
       "last message and how many you haven't read. You answer a client when you are on their team and hold 'Write " +
-      "to clients in Messages' (Account Managers by default); empty otherwise. The Director sees every client: " +
-      "access 'observer' chats are read only for them (and logged in Tracking when read), and access 'team' ones " +
-      "are clients with no account manager, which the Director answers until one is assigned. Open one with " +
-      "read_client_chat, write with send_client_message.",
+      "to clients in Messages' (Account Managers by default); empty otherwise. The Director has every client, " +
+      "for a chat of their own (chat 'director') that the account managers never see, and never sees theirs; the " +
+      "client can reply there once the Director has written first. Open one with read_client_chat, write with " +
+      "send_client_message.",
     input: { ...paging },
     output: S.clientChats,
     path: "client-messages.php",
@@ -574,8 +574,7 @@ export const READ_TOOLS = [
       "Every message in one client's chat, newest first, page by page. Reading does not clear the unread count - " +
       "use mark_client_chat_read for that. Reply with send_client_message. side 'system' rows are notes from the " +
       "portal (an account manager joining or leaving); deleted messages keep their place with a null body; edited " +
-      "ones say so. For the Director on a client with an account manager, access is 'observer': read only, and " +
-      "each read without a cursor is recorded in Tracking (who and which client, never the words).",
+      "ones say so. For the Director it is the Director's own chat with the client (chat 'director').",
     input: { client: recordId("The client's id - from list_client_chats"), ...paging },
     output: S.clientChat,
     path: "client-messages.php",
@@ -775,12 +774,16 @@ export const READ_TOOLS = [
     scope: "self:read",
     title: "My messages",
     description:
-      "Your chat with your account manager - the portal's Messages page - newest first, page by page. Everyone on " +
-      "your account shares it. Until an account manager is assigned, answered_by_director names the Director, who " +
-      "answers in the meantime. side 'system' rows are notes from the portal (an account manager joining or " +
-      "leaving); deleted messages keep their place with a null body. Reading does not clear the unread count - use " +
-      "mark_my_messages_read. Write with send_my_message.",
-    input: { ...paging },
+      "One of your chats on the portal's Messages page, newest first, page by page. chat 'team' (the default) is " +
+      "your account managers; 'director' is the Director's, which you only have once the Director has written to " +
+      "you (chats lists the ones you have). Everyone on your account shares both. With no account manager assigned, " +
+      "the team chat can be read but not written in (can_send false). side 'system' rows are notes from the portal " +
+      "(an account manager joining or leaving); deleted messages keep their place with a null body. Reading does " +
+      "not clear the unread count - use mark_my_messages_read. Write with send_my_message.",
+    input: {
+      chat: z.enum(["team", "director"]).optional().describe("team (the default) or director"),
+      ...paging,
+    },
     output: S.myMessages,
     path: "me/messages.php",
   },
