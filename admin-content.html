@@ -253,6 +253,7 @@ function openAccount(){ document.getElementById("acctModal").classList.add("show
 function closeAccount(){ document.getElementById("acctModal").classList.remove("show"); }
 </script>
 <link rel="stylesheet" href="assets/shell.css?v=8" />
+<link rel="stylesheet" href="assets/content-approval.css?v=1" />
 <script src="assets/permissions.js?v=2"></script>
 <script src="/assets/clarity.js" defer></script>
 <script src="/assets/auto-dir.js?v=1" defer></script>
@@ -357,6 +358,9 @@ function closeAccount(){ document.getElementById("acctModal").classList.remove("
             <h5>Attachments</h5>
             <ul class="files" id="detailFiles"></ul>
           </div>
+
+          <!-- The client's approval: ask for it, take it back, and every round so far. -->
+          <div class="ca-box" id="detailApproval" hidden></div>
 
           <!-- Everything but the copy sits on one line under it. What each
                person does, and their status, are on the edit page. -->
@@ -794,6 +798,7 @@ function renderGrid(items){
         <div class="card-eyebrow">${esc(eyebrowFor(item)) || "&nbsp;"}</div>
         <h3>${esc(item.title)}</h3>
         ${cardTimes(item)}
+        ${approvalChip(item)}
       </div>
       ${cardActions(item)}
     </div>
@@ -882,6 +887,49 @@ function selectContent(id){
   document.getElementById("detailCreated").innerText = formatStamp(item.created_at);
   document.getElementById("detailUpdated").innerText = formatStamp(item.updated_at);
   document.getElementById("detailUpdatedField").hidden = !wasUpdated(item);
+  loadApproval(item);
+}
+
+/* ── Client approval ───────────────────────────────────────────────────────
+   The list carries only the state, for the card's chip; the rounds, and
+   whether this admin may ask, come with the one post (assets/content-approval.js). */
+
+const APPROVAL_CHIPS = { pending: "Waiting for client", approved: "Client approved", changes_requested: "Changes requested", edited: "Edited since approved" };
+
+function approvalChip(item){
+  const label = APPROVAL_CHIPS[item.approval_status];
+  return label ? `<span class="ca-chip ca-${esc(item.approval_status)}">${esc(label)}</span>` : "";
+}
+
+async function loadApproval(item){
+  const box = document.getElementById("detailApproval");
+  box.hidden = true;
+  box.innerHTML = "";
+  try{
+    const res = await fetch("api/admin-content.php?id=" + encodeURIComponent(item.id), {
+      headers: { Authorization: "Bearer " + adminToken }
+    });
+    const data = await res.json();
+    if(!data.success || String(selectedId) !== String(item.id)) return;
+    WzContentApproval.mountStaff(box, {
+      token: adminToken,
+      id: item.id,
+      published: item.status === "published",
+      canRequest: data.content.can_request_approval,
+      approval: data.content.approval,
+      onChange(approval){
+        item.approval_status = approval ? approval.status : null;
+        const card = document.querySelector(`#contentGrid .card[data-id="${CSS.escape(String(item.id))}"] .card-body`);
+        if(card){
+          const old = card.querySelector(".ca-chip");
+          if(old) old.remove();
+          card.insertAdjacentHTML("beforeend", approvalChip(item));
+        }
+      }
+    });
+  }catch(err){
+    // The rest of the details stand on their own.
+  }
 }
 
 /* ── Attachments ───────────────────────────────────────────────────────── */
@@ -998,6 +1046,7 @@ loadContent();
 <script src="assets/confirm.js?v=5"></script>
 <script src="assets/shell.js?v=6"></script>
 <script src="assets/lightbox.js?v=1"></script>
+<script src="assets/content-approval.js?v=1"></script>
 <script src="assets/sources-lock.js?v=1"></script>
 <script src="assets/role-nav.js?v=7"></script>
 </body>
