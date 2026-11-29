@@ -322,6 +322,29 @@ export const WRITE_TOOLS = [
     },
   },
   {
+    name: "request_content_approval",
+    scope: "content:write",
+    title: "Ask the client to approve a post",
+    description:
+      "Asks the post's client to approve it before it goes out, with an optional note for them. Everyone on their " +
+      "account is notified and emailed and can approve it or ask for changes; the team on the post hears the answer " +
+      "(get_content shows it). Only the Director, or someone on the client's team and on the post " +
+      "(can_request_approval in get_content). Not for a published post, nor one already waiting. Approval never " +
+      "publishes anything." + TWO_STEP,
+    input: {
+      id: recordId("The post's id - from list_content"),
+      note: z.string().max(2000).optional().describe("What the client should look at"),
+    },
+  },
+  {
+    name: "withdraw_content_approval",
+    scope: "content:write",
+    title: "Take back an approval request",
+    description:
+      "Takes back a request the client hasn't answered yet; the post goes back to where it was before you asked." + TWO_STEP,
+    input: { id: recordId("The post's id - from list_content") },
+  },
+  {
     name: "publish_content",
     scope: "content:write",
     title: "Schedule or publish a post",
@@ -942,6 +965,20 @@ export const WRITE_TOOLS = [
     input: {
       body: z.string().min(1).max(2000).describe("The message, as it will appear"),
       chat: z.enum(["team", "director"]).optional().describe("team (the default) or director"),
+    },
+  },
+  {
+    name: "answer_content_approval",
+    scope: "self:write",
+    title: "Approve a post, or ask for changes",
+    description:
+      "Answers a post your team asked you to approve (my_pending_approvals): approve it, or ask for changes - " +
+      "a comment saying what to change is required then. Anyone on your account can answer; your team is told, " +
+      "under your name. Write only what the person decided and said." + TWO_STEP,
+    input: {
+      id: recordId("The post's id - from my_pending_approvals"),
+      decision: z.enum(["approve", "changes"]).describe("approve, or changes to ask for changes"),
+      comment: z.string().max(2000).optional().describe("Required to ask for changes; optional when approving"),
     },
   },
   // A client's team (self:write, account owner only)

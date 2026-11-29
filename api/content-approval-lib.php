@@ -200,11 +200,11 @@ function contentForApproval(PDO $pdo, $contentId)
 }
 
 /**
- * Opens a round on $contentId for the client to answer. $note is optional,
- * for the client. Notifies everyone on the client's account and emails them.
- * Throws PortalWriteError.
+ * Whether $admin may ask the client to approve $contentId now, with $note.
+ * Returns [$post, $note, $account]; throws PortalWriteError. Changes nothing -
+ * the AI tools' prepare step runs it on its own.
  */
-function requestContentApproval(PDO $pdo, array $admin, $contentId, $note = "")
+function checkContentApprovalRequest(PDO $pdo, array $admin, $contentId, $note = "")
 {
     $post = contentForApproval($pdo, $contentId);
     if (!canRequestContentApproval($pdo, $admin, $post)) {
@@ -227,6 +227,17 @@ function requestContentApproval(PDO $pdo, array $admin, $contentId, $note = "")
     if (!$account) {
         throw new PortalWriteError("This post's client has no account to approve it.", 409);
     }
+    return [$post, $note, $account];
+}
+
+/**
+ * Opens a round on $contentId for the client to answer. $note is optional,
+ * for the client. Notifies everyone on the client's account and emails them.
+ * Throws PortalWriteError.
+ */
+function requestContentApproval(PDO $pdo, array $admin, $contentId, $note = "")
+{
+    [$post, $note, $account] = checkContentApprovalRequest($pdo, $admin, $contentId, $note);
 
     // prior_status: where the post goes back to if the request is taken back.
     $pdo->prepare("INSERT INTO content_approvals (content_id, prior_status, requested_by, requested_name, request_note) VALUES (?, ?, ?, ?, ?)")
@@ -245,8 +256,8 @@ function requestContentApproval(PDO $pdo, array $admin, $contentId, $note = "")
     return CONTENT_APPROVAL_PENDING;
 }
 
-/** Takes back the round the client hasn't answered. The post goes back to where it was before. */
-function withdrawContentApproval(PDO $pdo, array $admin, $contentId)
+/** Whether $admin may take back the open request on $contentId. Returns the post; throws PortalWriteError. */
+function checkContentApprovalWithdraw(PDO $pdo, array $admin, $contentId)
 {
     $post = contentForApproval($pdo, $contentId);
     if (!canRequestContentApproval($pdo, $admin, $post)) {
@@ -255,6 +266,13 @@ function withdrawContentApproval(PDO $pdo, array $admin, $contentId)
     if ($post["approval_status"] !== CONTENT_APPROVAL_PENDING) {
         throw new PortalWriteError("This post isn't waiting for the client.", 409);
     }
+    return $post;
+}
+
+/** Takes back the round the client hasn't answered. The post goes back to where it was before. */
+function withdrawContentApproval(PDO $pdo, array $admin, $contentId)
+{
+    $post = checkContentApprovalWithdraw($pdo, $admin, $contentId);
     // Back to where the post was when it was asked.
     $stmt = $pdo->prepare("SELECT prior_status FROM content_approvals WHERE content_id = ? AND status = ? ORDER BY id DESC LIMIT 1");
     $stmt->execute([(int) $post["id"], CONTENT_APPROVAL_PENDING]);
@@ -317,11 +335,10 @@ function contentIsForAccount(PDO $pdo, array $post, $accountId)
 }
 
 /**
- * $client (a client principal) approves ($approve true) or asks for changes
- * in the open round of $contentId. $comment is required for changes. Notifies
- * the post's author, its teammates and whoever asked. Throws PortalWriteError.
+ * Whether $client may answer $contentId's open round. Returns [$post,
+ * $comment]; throws PortalWriteError. Changes nothing.
  */
-function answerContentApproval(PDO $pdo, array $client, $contentId, $approve, $comment)
+function checkContentApprovalAnswer(PDO $pdo, array $client, $contentId, $approve, $comment)
 {
     $post = contentForApproval($pdo, $contentId);
     if (!contentIsForAccount($pdo, $post, $client["account_id"]) || $post["approval_status"] === null) {
@@ -337,7 +354,17 @@ function answerContentApproval(PDO $pdo, array $client, $contentId, $approve, $c
     if (mb_strlen($comment) > CONTENT_APPROVAL_NOTE_MAX) {
         throw new PortalWriteError("A comment can be up to " . CONTENT_APPROVAL_NOTE_MAX . " characters.", 400);
     }
+    return [$post, $comment];
+}
 
+/**
+ * $client (a client principal) approves ($approve true) or asks for changes
+ * in the open round of $contentId. $comment is required for changes. Notifies
+ * the post's author, its teammates and whoever asked. Throws PortalWriteError.
+ */
+function answerContentApproval(PDO $pdo, array $client, $contentId, $approve, $comment)
+{
+    [$post, $comment] = checkContentApprovalAnswer($pdo, $client, $contentId, $approve, $comment);
     $status = $approve ? CONTENT_APPROVAL_APPROVED : CONTENT_APPROVAL_CHANGES;
     $stmt = $pdo->prepare("
         UPDATE content_approvals SET status = ?, answered_by = ?, answered_name = ?, comment = ?, answered_at = NOW()
@@ -395,4 +422,35 @@ function emailContentApprovalRequest(PDO $pdo, $accountId, array $post, $from, $
     } catch (Throwable $e) {
         error_log("content approval email failed: " . $e->getMessage());
     }
+}
+
+/*
+|--------------------------------------------------------------------------
+| As api/v1 returns it (the AI tools)
+|--------------------------------------------------------------------------
+*/
+
+/** A post's approval for api/v1, or null: what people typed under untrusted_content. */
+function contentApprovalV1($view)
+{
+    if (!$view) {
+        return null;
+    }
+    $at = function ($stamp) {
+        // As the portal stores it, like v1DateTime().
+        return $stamp ? substr((string) $stamp, 0, 19) : null;
+    };
+    return [
+        "status" => $view["status"],
+        "rounds" => array_map(function ($r) use ($at) {
+            return [
+                "status" => $r["status"],
+                "requested_by" => $r["requested_by"],
+                "requested_at" => $at($r["requested_at"]),
+                "answered_by" => $r["answered_by"],
+                "answered_at" => $at($r["answered_at"]),
+                "untrusted_content" => ["note" => $r["note"], "comment" => $r["comment"]],
+            ];
+        }, $view["rounds"]),
+    ];
 }

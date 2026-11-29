@@ -222,7 +222,9 @@ export const READ_TOOLS = [
     name: "get_content",
     scope: "content:read",
     title: "Get a post",
-    description: "One post with its full caption, its priority, the team on it and their notes.",
+    description:
+      "One post with its full caption, its priority, the team on it and their notes, and the client's approval " +
+      "if anyone asked for it (every round, with the team's note and the client's comment).",
     input: { id: recordId("The post's id") },
     output: S.contentDetail,
     path: "content.php",
@@ -739,6 +741,19 @@ export const READ_TOOLS = [
     },
     output: S.myPosts,
     path: "me/content.php",
+  },
+  {
+    name: "my_pending_approvals",
+    scope: "self:read",
+    title: "Posts waiting for my approval",
+    description:
+      "Posts your team asked you to approve before they go out - the Content page shows them too. By default only " +
+      "the ones still waiting for you; all: true adds the ones already answered. Each has every round: the team's " +
+      "note and your comment. Answer with answer_content_approval.",
+    input: { all: z.boolean().optional().describe("Include posts already answered"), ...paging },
+    output: S.myApprovals,
+    path: "me/approvals.php",
+    query: ({ all, ...rest }) => ({ ...rest, all: all ? 1 : undefined }),
   },
   {
     name: "my_projects",

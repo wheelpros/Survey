@@ -197,6 +197,35 @@ export const lead = z.object({
 
 // ── Content ─────────────────────────────────────────────────────────────
 
+const approvalStatus = z
+  .enum(["pending", "approved", "changes_requested", "edited"])
+  .describe(
+    "pending: waiting for the client; approved; changes_requested: the client asked for changes; " +
+      "edited: approved, then its title, caption, link or images changed - the client hasn't approved what is there now"
+  );
+
+export const contentApproval = z
+  .object({
+    status: approvalStatus,
+    rounds: z
+      .array(
+        z.object({
+          status: z.string().describe("pending, approved or changes_requested"),
+          requested_by: text.describe("Who on the team asked"),
+          requested_at: dateTime,
+          answered_by: maybe.describe("Who on the client's account answered; null while it waits"),
+          answered_at: dateTime.nullable(),
+          untrusted_content: untrusted({
+            note: maybe.describe("The team's note to the client"),
+            comment: maybe.describe("The client's comment"),
+          }),
+        })
+      )
+      .describe("Every request, newest first"),
+  })
+  .nullable()
+  .describe("The client's approval of the post; null when nobody asked");
+
 export const contentItem = z.object({
   id,
   title: text,
@@ -207,6 +236,7 @@ export const contentItem = z.object({
   status: z
     .string()
     .describe("draft, scheduled or published - as clients see it now; scheduled posts go live on their own"),
+  approval_status: approvalStatus.nullable().optional().describe("The client's approval; null when nobody asked"),
   live_at: dateTime.describe("When it went or goes live"),
   has_media: z.boolean(),
   image_count: z.number().int().optional().describe("How many images the post carries (at most 5)"),
@@ -248,6 +278,11 @@ export const contentDetail = {
   untrusted_content: untrusted({ caption: text, notes: maybe.optional().describe("The team's notes - staff only") }),
   created_at: dateTime,
   updated_at: dateTime,
+  approval: contentApproval.optional(),
+  can_request_approval: z
+    .boolean()
+    .optional()
+    .describe("You may ask the client to approve it (request_content_approval): the Director, or someone on the client's team and on the post"),
 };
 
 export const contentTeammates = {
@@ -1080,6 +1115,13 @@ export const myProject = {
 };
 
 export const myPosts = page(myPost);
+
+export const myApprovals = page(
+  myPost.extend({
+    waiting_for_you: z.boolean().describe("Still waiting for your answer (answer_content_approval)"),
+    approval: contentApproval,
+  })
+);
 
 // ── Activity reports (api/v1/activity-reports.php) ────────────────────────────
 

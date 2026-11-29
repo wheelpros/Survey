@@ -170,6 +170,53 @@ check("approval: deleting the post deletes its rounds",
     (int) one($pdo, "SELECT COUNT(*) AS n FROM content_approvals WHERE content_id = 9900")["n"] === 0
     && !one($pdo, "SELECT id FROM content WHERE id = 9900"));
 
+// ── 7. Through api/v1 (the AI tools) ───────────────────────────────────
+
+setSiteSetting($pdo, "mcp_clients_enabled", "1");
+
+[$status, $r] = get("content.php?id=9901", $owner);
+check("v1 approval: get_content says nobody asked yet, and that the Director may", $status === 200
+    && array_key_exists("approval", $r["data"]) && $r["data"]["approval"] === null && $r["data"]["can_request_approval"] === true,
+    "HTTP $status " . json_encode($r));
+refusedChange("v1 approval: someone not on the post can't ask", $am2, "request_content_approval", ["id" => 9901], 403);
+[$prep] = change("v1 approval: request_content_approval", $owner, "request_content_approval", ["id" => 9901, "note" => "Your launch article"]);
+check("v1 approval: the summary names the client and the note", strpos($prep["data"]["summary"] ?? "", "Beta Co") !== false
+    && strpos($prep["data"]["summary"], "\"Your launch article\"") !== false && $approvalState(9901) === "pending", json_encode($prep));
+[, $r] = get("content.php?id=9901", $owner);
+check("v1 approval: get_content shows the round, the note as untrusted", ($r["data"]["approval"]["status"] ?? null) === "pending"
+    && $r["data"]["approval"]["rounds"][0]["untrusted_content"]["note"] === "Your launch article", json_encode($r["data"]["approval"] ?? null));
+[, $r] = get("content.php", $owner);
+$row = array_column($r["data"]["items"] ?? [], null, "id")[9901] ?? [];
+check("v1 approval: list_content has the state", ($row["approval_status"] ?? null) === "pending", json_encode($row));
+
+[$status, $r] = get("me/approvals.php", "tok-bob");
+check("v1 approval: Bob's my_pending_approvals has it, waiting for him", $status === 200 && count($r["data"]["items"]) === 1
+    && $r["data"]["items"][0]["id"] === 9901 && $r["data"]["items"][0]["waiting_for_you"] === true
+    && $r["data"]["items"][0]["approval"]["rounds"][0]["requested_by"] === "Olivia", "HTTP $status " . json_encode($r));
+$fixtures["my_pending_approvals"] = $r["data"] ?? null;
+[, $r] = get("me/approvals.php", $alice);
+check("v1 approval: another client's list doesn't", ($r["data"]["items"] ?? null) === [], json_encode($r));
+
+refusedChange("v1 approval: changes need a comment", "tok-bob", "answer_content_approval", ["id" => 9901, "decision" => "changes"], 400);
+refusedChange("v1 approval: another client can't answer it", $alice, "answer_content_approval", ["id" => 9901, "decision" => "approve"], 404);
+refusedChange("v1 approval: staff can't use the client's tool", $am, "answer_content_approval", ["id" => 9901, "decision" => "approve"], 404);
+[$prep] = change("v1 approval: answer_content_approval", "tok-bob", "answer_content_approval",
+    ["id" => 9901, "decision" => "changes", "comment" => "Add the price"]);
+check("v1 approval: the summary says what he decided and said", strpos($prep["data"]["summary"] ?? "", "Ask for changes") !== false
+    && strpos($prep["data"]["summary"], "\"Add the price\"") !== false && $approvalState(9901) === "changes_requested", json_encode($prep));
+[, $r] = get("me/approvals.php", "tok-bob");
+[, $all] = get("me/approvals.php?all=1", "tok-bob");
+check("v1 approval: answered, it leaves the waiting list but not all=1", ($r["data"]["items"] ?? null) === []
+    && count($all["data"]["items"] ?? []) === 1 && $all["data"]["items"][0]["waiting_for_you"] === false
+    && $all["data"]["items"][0]["approval"]["rounds"][0]["untrusted_content"]["comment"] === "Add the price", json_encode([$r, $all]));
+
+change("v1 approval: asked again", $owner, "request_content_approval", ["id" => 9901]);
+change("v1 approval: withdraw_content_approval", $owner, "withdraw_content_approval", ["id" => 9901]);
+check("v1 approval: taken back, it is where it was", $approvalState(9901) === "changes_requested");
+refusedChange("v1 approval: nothing left to take back", $owner, "withdraw_content_approval", ["id" => 9901], 409);
+
+setSiteSetting($pdo, "mcp_clients_enabled", "0");
+
 // Leave the other modules the seed they expect.
 $pdo->exec("DELETE FROM content WHERE id IN (9900, 9901, 9902)");
 $pdo->exec("DELETE FROM content_assignees WHERE content_id IN (9900, 9901, 9902)");
