@@ -2,7 +2,7 @@
 
 /*
 |--------------------------------------------------------------------------
-| Messages: direct chats between admins, and an account manager's client chats
+| Messages: direct chats between admins, and staff chats with clients
 |--------------------------------------------------------------------------
 |
 | Backs admin-messages.html and the sidebar badge (assets/messages-badge.js).
@@ -17,14 +17,12 @@
 |   POST {"action":"read","with":7}
 |
 | The Clients tab - whoever holds "Write to clients in Messages", for each
-| client they are on the team of, and the
-| Director, who reads every client's chat without writing in it
+| client they are on the team of, and the Director, who can write to any
+| client in a chat of their own that the account managers never see
 | (client-message-writes.php keeps the rules):
 |
 |   GET  ?action=client_list                           my client chats, latest first
-|   GET  ?action=client_thread&client=10[&open=1|after=|before=]
-|        open=1 is the page opening the chat: a Director's visit is logged
-|        in Tracking then, never on the polls that follow
+|   GET  ?action=client_thread&client=10[&after=|before=]
 |   POST {"action":"client_send","client":10,"body":"..."}
 |   POST {"action":"client_edit","client":10,"id":5,"body":"..."}
 |   POST {"action":"client_delete","client":10,"id":5}
@@ -35,9 +33,8 @@
 | Both kinds of thread reply carry "clock"; a poll sends it back as since=
 | and gets "changed": the messages edited or deleted since (message-edits.php).
 |
-| Private: every lookup is scoped to a conversation the caller is one of the
-| two people in. Anyone else - the Director included - gets "not found", so
-| nothing confirms that a conversation exists. Admins on a browser session
+| Private: every lookup is scoped to a conversation the caller is in.
+| Anyone else - the Director included - gets "not found", so nothing confirms that a conversation exists. Admins on a browser session
 | only: clients and AI tokens are refused here - an admin's MCP connection
 | reads and sends through api/v1/messages.php instead, with the same checks
 | (api/message-writes.php). Nothing here is logged to the event log or the
@@ -155,7 +152,7 @@ if ($action === "count") {
 
 /*
 |--------------------------------------------------------------------------
-| Client chats (account managers)
+| Client chats (account managers, and the Director's own)
 |--------------------------------------------------------------------------
 */
 
@@ -173,6 +170,8 @@ if ($action === "client_list") {
     reply(true, "", [
         // Whoever may write to clients, and the Director; the page hides the tab otherwise.
         "available" => isDirector($p) || can($p, CLIENT_CHAT_PERMISSION, $pdo),
+        // "director": the Director's own chats, which the clients see once they have written first.
+        "chat" => clientChatChannelOf($p),
         "chats" => clientChatsFor($pdo, $p),
     ]);
 }
@@ -181,19 +180,15 @@ if ($action === "client_thread") {
     $account = myClientChat($pdo, $p, $_GET["client"] ?? 0);
     $clock = messageClock($pdo);
     $after = (int) ($_GET["after"] ?? 0);
-    [$rows, $hasOlder] = clientChatMessages($pdo, $account["id"], $after, (int) ($_GET["before"] ?? 0));
-    $changed = $after > 0 && (int) ($_GET["since"] ?? 0) > 0 ? clientChatChanged($pdo, $account["id"], $after, (int) $_GET["since"]) : [];
+    [$rows, $hasOlder] = clientChatMessages($pdo, $account, $after, (int) ($_GET["before"] ?? 0));
+    $changed = $after > 0 && (int) ($_GET["since"] ?? 0) > 0 ? clientChatChanged($pdo, $account, $after, (int) $_GET["since"]) : [];
     $row = function ($m) use ($p) {
         return clientMessageRow($m, $p);
     };
-    if (($_GET["open"] ?? "") === "1") {
-        logClientChatVisit($pdo, $account);
-    }
 
     reply(true, "", [
         "client" => clientChatPerson($account),
-        // "observer": the Director reading - the page shows no box to write in.
-        "access" => $account["access"],
+        "chat" => $account["channel"],
         "people" => array_map(function ($person) {
             return ["id" => (int) $person["id"], "name" => (string) $person["name"]];
         }, clientChatPeople($pdo, $account["id"])),
@@ -202,20 +197,16 @@ if ($action === "client_thread") {
         "changed" => array_map($row, $changed),
         "clock" => $clock,
         "has_older" => $hasOlder,
-        "seen_by" => clientChatSeenBy($pdo, $p, $account["id"]),
+        "seen_by" => clientChatSeenBy($pdo, $p, $account),
     ]);
 }
 
 if ($action === "client_preview") {
     $account = myClientChat($pdo, $p, $_GET["client"] ?? 0);
-    [$rows] = clientChatMessages($pdo, $account["id"], 0, 0, 3);
-    // Showing the Director a client's words is a visit like opening the chat.
-    if ($rows) {
-        logClientChatVisit($pdo, $account, "client profile");
-    }
-    $unread = clientUnreadIn($pdo, $p, $account["access"] === CLIENT_CHAT_OBSERVER ? [] : [(int) $account["id"]]);
+    [$rows] = clientChatMessages($pdo, $account, 0, 0, 3);
+    $unread = clientUnreadIn($pdo, $p, [(int) $account["id"]], $account["channel"]);
     reply(true, "", [
-        "access" => $account["access"],
+        "chat" => $account["channel"],
         "unread" => $unread[(int) $account["id"]] ?? 0,
         "messages" => array_map(function ($m) use ($p) {
             return clientMessageRow($m, $p);
@@ -346,11 +337,7 @@ if ($action === "read") {
 
 if ($action === "client_read") {
     $account = myClientChat($pdo, $p, $input["client"] ?? 0);
-    try {
-        markClientChatRead($pdo, $p, $account);
-    } catch (PortalWriteError $e) {
-        reply(false, $e->getMessage(), [], $e->status);
-    }
+    markClientChatRead($pdo, $p, $account);
     reply(true, "", ["client_unread" => clientMessageUnreadCount($pdo, $p)]);
 }
 

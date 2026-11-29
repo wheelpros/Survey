@@ -1,16 +1,18 @@
 <?php
 
 /*
-| GET  me/messages.php?cursor=&limit=   my_messages
-| POST me/messages.php {"read": true}   mark_my_messages_read
+| GET  me/messages.php?chat=&cursor=&limit=   my_messages
+| POST me/messages.php {"read": true, "chat": "team"}   mark_my_messages_read
 |
-| The client's own chat with their account managers - messages.html. Newest
-| first, page by page, with the account managers. With none assigned yet,
-| answered_by_director names the Director, who answers until one is.
+| The client's own chats - messages.html. chat is "team" (the default), the
+| chat with their account managers, or "director", the Director's chat, a 404
+| until the Director has written first. Newest first, page by page, with who
+| the chat is with and which chats the client has. With no account manager
+| assigned, the team chat can be read but not written in.
 | Sending goes through prepare/confirm (send_my_message in ../_writes.php).
 |
 | The account comes from the token: a client only ever reaches their own
-| account's chat. The rules are client-message-writes.php's. Message bodies
+| account's chats. The rules are client-message-writes.php's. Message bodies
 | were typed by people, so they come back under untrusted_content.
 */
 
@@ -20,15 +22,20 @@ require_once __DIR__ . "/../../client-message-writes.php";
 ensureAdminColumns($pdo);
 ensureClientMessageTables($pdo);
 
+$in = $_SERVER["REQUEST_METHOD"] === "POST" ? json_decode(file_get_contents("php://input"), true) : null;
+$channel = is_array($in) ? ($in["chat"] ?? CLIENT_CHAT_TEAM) : ($_GET["chat"] ?? CLIENT_CHAT_TEAM);
+if (!in_array($channel, CLIENT_CHAT_CHANNELS, true)) {
+    v1Error(422, "invalid_parameter", "chat must be team or director.");
+}
+
 try {
-    $account = openClientChat($pdo, $p);
+    $account = openClientChat($pdo, $p, null, $channel);
 } catch (PortalWriteError $e) {
     v1Error($e->status, "not_found", $e->getMessage());
 }
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     v1RequireScope($p, "self:write");
-    $in = json_decode(file_get_contents("php://input"), true);
     if (!is_array($in) || ($in["read"] ?? null) !== true) {
         v1Error(422, "invalid_parameter", "Send read: true.");
     }
@@ -40,24 +47,29 @@ v1RequireMethod("GET");
 v1RequireScope($p, "self:read");
 
 $limit = v1Limit();
-$page = v1Page(clientChatNewestFirst($pdo, $account["id"], v1IdCursor(), $limit), $limit, function ($m) {
+$page = v1Page(clientChatNewestFirst($pdo, $account, v1IdCursor(), $limit), $limit, function ($m) {
     return [(int) $m["id"]];
 }, function ($m) use ($p) {
     return clientMessageV1Item($m, $p);
 });
 
-$managers = clientChatManagers($pdo, $account["id"]);
-$director = $managers ? null : clientChatDirector($pdo);
-$teamRead = max(array_merge([0], array_column(clientChatSeenBy($pdo, $p, $account["id"]), "last_read_id")));
+$team = clientChatTeam($pdo, $account["id"], $channel);
+$teamRead = max(array_merge([0], array_column(clientChatSeenBy($pdo, $p, $account), "last_read_id")));
+$chats = [];
+foreach (clientUnreadByChannel($pdo, $p) as $name => $unread) {
+    $chats[] = ["chat" => $name, "unread" => $unread];
+}
 
 v1Reply(200, array_merge([
-    "account_managers" => array_map(function ($a) {
+    "chat" => $channel,
+    "chats" => $chats,
+    // Who this chat is with: the account managers, or the Director.
+    "with" => array_map(function ($a) {
         return ["id" => (int) $a["id"], "name" => (string) $a["name"], "position" => v1NullableString($a["position"] ?? null)];
-    }, $managers),
-    "answered_by_director" => $director ? ["id" => (int) $director["id"], "name" => (string) $director["name"]] : null,
-    "can_send" => $managers || $director,
+    }, $team),
+    "can_send" => (bool) $team,
 ], $page, [
     "unread_count" => clientMessageUnreadCount($pdo, $p),
-    // The newest message an account manager has seen; yours up to it show as Seen.
+    // The newest message the other side has seen; yours up to it show as Seen.
     "team_last_read_id" => (int) $teamRead,
 ]));

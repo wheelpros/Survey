@@ -5,11 +5,11 @@
 |
 |   1. A client account's chat: everyone on the account and its account
 |      managers read and write it; nobody else on the staff side does - not
-|      a super admin or admin on the same client.
-|   1b. The Director reads every chat, never writes or marks read, and each
-|      opening is logged in Tracking without the words.
-|   2. No account manager yet: the Director is the team side - reads,
-|      writes, has it unread, is emailed - until one is assigned.
+|      a super admin or admin on the same client, not the Director.
+|   1b. The Director's own chat: the client has it only once the Director
+|      has written first, and it stays apart from the account managers'.
+|   2. No account manager yet: the client can't write, except to reply to
+|      the Director; an account manager assigned opens the team chat.
 |   3. The chat belongs to the account: a new account manager reads the
 |      history, one taken off the team loses it.
 |   3b. "Write to clients in Messages" decides who is on the team side.
@@ -103,10 +103,10 @@ foreach ([
 [, $r] = amGet("action=client_list", $sa);
 check("client messages: a super admin has no client chats", ($r["available"] ?? null) === false && ($r["chats"] ?? null) === [], json_encode($r));
 
-// ── 1b. The Director reads, and it is logged ───────────────────────────
+// ── 1b. The Director's own chat ─────────────────────────────────────────
 
-$chatReads = function () use ($pdo) {
-    return (int) one($pdo, "SELECT COUNT(*) AS n FROM admin_events WHERE action = 'client.chat_read'")["n"];
+$directorRows = function ($accountId) use ($pdo) {
+    return (int) one($pdo, "SELECT COUNT(*) AS n FROM client_messages WHERE channel = 'director' AND user_id = " . (int) $accountId)["n"];
 };
 
 [, $r] = amGet("action=client_list", $owner);
@@ -116,42 +116,68 @@ foreach ($r["chats"] ?? [] as $c) {
         $acme = $c;
     }
 }
-$access = [];
-foreach ($r["chats"] ?? [] as $c) {
-    $access[$c["client"]["id"]] = $c["access"];
-}
-ksort($access);
-check("client messages: the Director lists every client's chat, read only where there is an account manager", ($r["available"] ?? null) === true
-    && $access === [10 => "observer", 11 => "observer", 13 => "team"]
-    && count($r["chats"]) === count(allClientChatIds($pdo)) && $acme && $acme["unread"] === 0
-    && $acme["last"]["preview"] === "Hi Amy, can we move the launch?", json_encode($r));
+check("client messages: the Director lists every client, for a chat of their own", ($r["available"] ?? null) === true
+    && ($r["chat"] ?? null) === "director" && count($r["chats"]) === count(allClientChatIds($pdo))
+    && $acme && $acme["unread"] === 0 && $acme["last"] === null, json_encode($r));
 
-$before = $chatReads();
-[$status, $r] = amGet("action=client_thread&client=10&open=1", $owner);
-check("client messages: the Director opens Acme's chat", $status === 200 && ($r["access"] ?? null) === "observer"
-    && count($r["messages"]) === 1 && $r["messages"][0]["mine"] === false, "HTTP $status " . json_encode($r));
-$event = one($pdo, "SELECT actor_admin_id, client_id, target_label, summary FROM admin_events WHERE action = 'client.chat_read' ORDER BY id DESC LIMIT 1");
-check("client messages: the visit is in Tracking, who and which client", $chatReads() === $before + 1
-    && (int) $event["actor_admin_id"] === 1 && (int) $event["client_id"] === 10 && $event["target_label"] === "Acme Ltd"
-    && strpos($event["summary"], "launch") === false, json_encode($event));
-
-amGet("action=client_thread&client=10&after=" . $aliceMessage, $owner);
-amGet("action=client_thread&client=10", $owner);
-check("client messages: polling the open chat logs nothing more", $chatReads() === $before + 1);
-
-[$status, $r] = amPost($owner, ["action" => "client_send", "client" => 10, "body" => "Hello from the Director"]);
-check("client messages: the Director can't write in it", $status === 403 && strpos($r["message"], "as the Director") !== false,
-    "HTTP $status " . json_encode($r));
-[$status] = amPost($owner, ["action" => "client_read", "client" => 10]);
-check("client messages: nor mark it read", $status === 403, "HTTP $status");
-check("client messages: the Director leaves no read marker",
-    (int) one($pdo, "SELECT COUNT(*) AS n FROM client_message_reads WHERE reader_kind = 'admin' AND reader_id = 1")["n"] === 0);
+[$status, $r] = amGet("action=client_thread&client=10", $owner);
+check("client messages: the Director doesn't see Acme's chat with Amy", $status === 200 && ($r["chat"] ?? null) === "director"
+    && $r["messages"] === [] && strpos(json_encode($r), "launch") === false, "HTTP $status " . json_encode($r));
 [, $r] = amGet("action=count", $owner);
-check("client messages: a chat the Director only reads isn't unread for them", ($r["client_unread"] ?? null) === 0, json_encode($r));
-[$status] = amGet("action=client_thread&client=999&open=1", $owner);
-check("client messages: an unknown client is not found for the Director too", $status === 404, "HTTP $status");
+check("client messages: nor has Alice's message unread", ($r["client_unread"] ?? null) === 0, json_encode($r));
+
+[, $r] = cmGet("action=thread", $alice);
+check("client messages: Alice has no chat with the Director until they write", array_column($r["chats"], "chat") === ["team"]
+    && $r["director"] === null && $r["chat"] === "team", json_encode($r));
+[$status] = cmGet("action=thread&chat=director", $alice);
+check("client messages: so she can't open one", $status === 404, "HTTP $status");
+[$status] = cmPost($alice, ["action" => "send", "chat" => "director", "body" => "Hello Director"]);
+check("client messages: nor write to the Director first", $status === 404 && $directorRows(10) === 0, "HTTP $status");
+[$status] = cmGet("action=thread&chat=nobody", $alice);
+check("client messages: an unknown chat is not found", $status === 404, "HTTP $status");
+
+[$status, $r] = amPost($owner, ["action" => "client_send", "client" => 10, "body" => "Hello Alice, I'm Olivia, the Director."]);
+check("client messages: the Director writes first", $status === 200 && $r["message_row"]["mine"] === true
+    && $r["message_row"]["side"] === "team", "HTTP $status " . json_encode($r));
+$directorMessage = $r["message_row"]["id"] ?? 0;
+
+[, $r] = cmGet("action=thread", $alice);
+check("client messages: now Alice has the Director's chat too, unread", array_column($r["chats"], "chat") === ["team", "director"]
+    && $r["chats"][1]["unread"] === 1 && ($r["director"]["name"] ?? null) === "Olivia"
+    && array_column($r["messages"], "id") === [$aliceMessage], json_encode($r));
+[$status, $r] = cmGet("action=thread&chat=director", $tia);
+check("client messages: everyone on her account reads it", $status === 200 && $r["chat"] === "director"
+    && array_column($r["messages"], "id") === [$directorMessage] && $r["messages"][0]["sender"]["name"] === "Olivia"
+    && array_column($r["managers"], "name") === ["Olivia"] && $r["can_send"] === true, "HTTP $status " . json_encode($r));
+[$status, $r] = cmPost($alice, ["action" => "send", "chat" => "director", "body" => "Thanks Olivia"]);
+check("client messages: and Alice can reply to the Director", $status === 200 && $r["message_row"]["side"] === "client", "HTTP $status " . json_encode($r));
+$aliceToDirector = $r["message_row"]["id"] ?? 0;
+cmPost($tia, ["action" => "read", "chat" => "director"]);
+
+[, $r] = amGet("action=count", $owner);
+check("client messages: her reply is unread for the Director", ($r["client_unread"] ?? null) === 1
+    && ($r["client_latest_id"] ?? 0) === $aliceToDirector, json_encode($r));
+[, $r] = amGet("action=client_thread&client=10", $owner);
+check("client messages: the Director's chat holds only theirs", array_column($r["messages"], "id") === [$directorMessage, $aliceToDirector], json_encode($r));
+amPost($owner, ["action" => "client_read", "client" => 10]);
+[, $r] = cmGet("action=thread&chat=director", $alice);
+check("client messages: Alice sees the Director has read hers", ($r["seen_by"][0]["name"] ?? null) === "Olivia"
+    && $r["seen_by"][0]["last_read_id"] >= $aliceToDirector, json_encode($r["seen_by"] ?? null));
+
 [, $r] = amGet("action=client_thread&client=10", $am);
-check("client messages: Amy's own visit is not logged, and her chat stays hers", ($r["access"] ?? null) === "team" && $chatReads() === $before + 1, json_encode($r));
+check("client messages: Amy never sees the Director's chat", array_column($r["messages"], "id") === [$aliceMessage], json_encode($r));
+[, $r] = amGet("action=count", $am);
+check("client messages: nor has it unread", ($r["client_unread"] ?? null) === 1, json_encode($r));
+[$status] = amPost($am, ["action" => "client_edit", "client" => 10, "id" => $directorMessage, "body" => "x"]);
+check("client messages: a message from one chat isn't found in the other", $status === 404, "HTTP $status");
+[$status] = cmPost($alice, ["action" => "delete", "id" => $aliceToDirector]);
+check("client messages: not even by its sender, from the wrong chat", $status === 404, "HTTP $status");
+[$status] = cmGet("action=thread&chat=director", "tok-bob");
+check("client messages: another client has no Director's chat of Acme's", $status === 404, "HTTP $status");
+
+// Out of the sections below.
+$pdo->exec("DELETE FROM client_messages WHERE channel = 'director'");
+$pdo->exec("DELETE FROM client_message_reads WHERE channel = 'director'");
 
 [, $r] = cmGet("action=thread", "tok-bob");
 check("client messages: another client's chat is their own, empty", ($r["messages"] ?? null) === []
@@ -173,57 +199,57 @@ foreach (["an empty message" => "   ", "a message over 2000 characters" => str_r
     check("client messages: $what is refused", $status === 400, "HTTP $status");
 }
 
-// ── 2. No account manager yet: the Director answers ────────────────────
+// ── 2. No account manager yet ───────────────────────────────────────────
 
 [, $r] = cmGet("action=thread", "tok-nora");
-check("client messages: without an account manager the Director answers", ($r["managers"] ?? null) === []
-    && ($r["director"]["name"] ?? null) === "Olivia" && $r["can_send"] === true, json_encode($r));
+check("client messages: without an account manager Nora reads, but can't write", ($r["managers"] ?? null) === []
+    && $r["director"] === null && $r["can_send"] === false && array_column($r["chats"], "chat") === ["team"], json_encode($r));
 [$status, $r] = cmPost("tok-nora", ["action" => "send", "body" => "Hello? Anyone there?"]);
-check("client messages: so Nora can still write", $status === 200 && $r["message_row"]["side"] === "client", "HTTP $status " . json_encode($r));
-$noraMessage = $r["message_row"]["id"] ?? 0;
-
-[, $r] = amGet("action=count", $owner);
-check("client messages: it is unread for the Director", ($r["client_unread"] ?? null) === 1 && ($r["client_latest_id"] ?? 0) === $noraMessage, json_encode($r));
-$north = null;
-foreach (amGet("action=client_list", $owner)[1]["chats"] ?? [] as $c) {
-    if ($c["client"]["id"] === 13) {
-        $north = $c;
-    }
-}
-check("client messages: the Director's list has North to answer", $north && $north["access"] === "team" && $north["unread"] === 1, json_encode($north));
-
-$before = $chatReads();
-[$status, $r] = amGet("action=client_thread&client=13&open=1", $owner);
-check("client messages: the Director opens it as its team side, not logged", $status === 200 && $r["access"] === "team"
-    && $r["managers"] === [] && $chatReads() === $before, "HTTP $status " . json_encode($r));
-[$status, $r] = amPost($owner, ["action" => "client_send", "client" => 13, "body" => "Hi Nora, I'm looking after you for now."]);
-check("client messages: and answers", $status === 200 && $r["message_row"]["mine"] === true && $r["message_row"]["side"] === "team",
+check("client messages: so her message is refused", $status === 409 && strpos($r["message"], "account manager") !== false,
     "HTTP $status " . json_encode($r));
-[, $r] = cmGet("action=thread", "tok-nora");
-check("client messages: Nora sees the Director has read hers", ($r["seen_by"][0]["name"] ?? null) === "Olivia"
-    && $r["seen_by"][0]["last_read_id"] >= $noraMessage, json_encode($r["seen_by"] ?? null));
+check("client messages: and nothing reaches the Director",
+    (int) one($pdo, "SELECT COUNT(*) AS n FROM client_messages WHERE user_id = 13")["n"] === 0);
+
+[$status, $r] = amPost($owner, ["action" => "client_send", "client" => 13, "body" => "Hi Nora, I'm looking after you for now."]);
+check("client messages: the Director can write to her", $status === 200 && $r["message_row"]["side"] === "team", "HTTP $status " . json_encode($r));
+[$status, $r] = cmPost("tok-nora", ["action" => "send", "chat" => "director", "body" => "Thanks!"]);
+check("client messages: and Nora can reply there", $status === 200, "HTTP $status " . json_encode($r));
+$noraMessage = $r["message_row"]["id"] ?? 0;
+[$status] = cmPost("tok-nora", ["action" => "send", "body" => "Still nobody here?"]);
+check("client messages: but still not in the team chat", $status === 409, "HTTP $status");
+[, $r] = amGet("action=count", $owner);
+check("client messages: her reply is unread for the Director", ($r["client_unread"] ?? null) === 1 && ($r["client_latest_id"] ?? 0) === $noraMessage, json_encode($r));
 
 $noraMail = [];
+$noraHtml = [];
 $pdo->exec("UPDATE client_messages SET created_at = NOW() - INTERVAL 20 MINUTE WHERE user_id = 13");
-cmPost("tok-nora", ["action" => "send", "body" => "Thanks!"]);
-$pdo->exec("UPDATE client_messages SET created_at = NOW() - INTERVAL 20 MINUTE WHERE user_id = 13");
-clientMessageEmailSweep($pdo, function (array $to, $subject) use (&$noraMail) {
+clientMessageEmailSweep($pdo, function (array $to, $subject, $html) use (&$noraMail, &$noraHtml) {
     $noraMail[] = $to[0]["email"];
+    $noraHtml[] = $html;
     return 1;
 });
-check("client messages: the Director is emailed about it after 15 minutes", $noraMail === ["o@w.test"], json_encode($noraMail));
+check("client messages: the Director is emailed about it after 15 minutes", $noraMail === ["o@w.test"]
+    && strpos($noraHtml[0], "admin-messages.html?client=13") !== false, json_encode($noraMail));
+$noraMail = [];
+$noraHtml = [];
+amPost($owner, ["action" => "client_send", "client" => 13, "body" => "We'll assign someone soon."]);
+$pdo->exec("UPDATE client_messages SET created_at = NOW() - INTERVAL 20 MINUTE WHERE user_id = 13");
+clientMessageEmailSweep($pdo, function (array $to, $subject, $html) use (&$noraMail, &$noraHtml) {
+    $noraMail[] = $to[0]["email"];
+    $noraHtml[] = $html;
+    return 1;
+});
+check("client messages: and Nora about the Director's, with a link to that chat", $noraMail === ["nora@north.test"]
+    && strpos($noraHtml[0], "messages.html?chat=director") !== false, json_encode($noraMail));
 
 seed($pdo, "admin_user_assignments", [["admin_id" => 4, "user_id" => 13]]);
 [, $r] = cmGet("action=thread", "tok-nora");
-check("client messages: once an account manager is assigned, they are who Nora writes to", array_column($r["managers"], "name") === ["Andy"]
-    && $r["director"] === null, json_encode($r));
-[$status, $r] = amGet("action=client_thread&client=13&open=1", $owner);
-check("client messages: and the Director goes back to reading only", $status === 200 && $r["access"] === "observer" && $chatReads() === $before + 1,
-    "HTTP $status " . json_encode($r));
-[$status] = amPost($owner, ["action" => "client_send", "client" => 13, "body" => "Still here"]);
-check("client messages: so can't write in it any more", $status === 403, "HTTP $status");
-[, $r] = amGet("action=count", $owner);
-check("client messages: nor has it unread", ($r["client_unread"] ?? null) === 0, json_encode($r));
+check("client messages: once an account manager is assigned, Nora writes to them", array_column($r["managers"], "name") === ["Andy"]
+    && $r["can_send"] === true && array_column($r["chats"], "chat") === ["team", "director"], json_encode($r));
+[$status, $r] = amGet("action=client_thread&client=13", $am2);
+check("client messages: Andy doesn't see what the Director and Nora said", $status === 200 && $r["messages"] === [], "HTTP $status " . json_encode($r));
+[$status] = amPost($owner, ["action" => "client_send", "client" => 13, "body" => "Andy is looking after you now."]);
+check("client messages: the Director keeps their own chat", $status === 200, "HTTP $status");
 
 // North's chat stays out of the sweeps below.
 $pdo->exec("DELETE FROM admin_user_assignments WHERE user_id = 13 AND admin_id = 4");
@@ -246,8 +272,8 @@ $pdo->exec("DELETE FROM admin_user_assignments WHERE admin_id = 4 AND user_id = 
 
 $pdo->exec("UPDATE admins SET active = 0 WHERE id = 3");
 [, $r] = cmGet("action=thread", $alice);
-check("client messages: a switched-off account manager leaves the chat to the Director", ($r["managers"] ?? null) === []
-    && ($r["director"]["name"] ?? null) === "Olivia" && $r["can_send"] === true, json_encode($r));
+check("client messages: a switched-off account manager leaves nobody to write to", ($r["managers"] ?? null) === []
+    && $r["can_send"] === false, json_encode($r));
 $pdo->exec("UPDATE admins SET active = 1 WHERE id = 3");
 
 // ── 3b. Write to clients in Messages ───────────────────────────────────
@@ -255,9 +281,9 @@ $pdo->exec("UPDATE admins SET active = 1 WHERE id = 3");
 $pdo->exec("INSERT INTO role_permissions (role, permission, allowed) VALUES ('super_admin', 'messages.clients', 1)");
 [, $r] = amGet("action=client_list", $sa);
 check("client messages: given the permission, a super admin has a Clients tab with their client", ($r["available"] ?? null) === true
-    && array_column(array_column($r["chats"], "client"), "id") === [10, 13] && $r["chats"][0]["access"] === "team", json_encode($r));
+    && array_column(array_column($r["chats"], "client"), "id") === [10, 13] && $r["chat"] === "team", json_encode($r));
 [$status, $r] = amGet("action=client_thread&client=10", $sa);
-check("client messages: and reads it", $status === 200 && $r["access"] === "team" && count($r["messages"]) === 1, "HTTP $status");
+check("client messages: and reads it", $status === 200 && $r["chat"] === "team" && count($r["messages"]) === 1, "HTTP $status");
 [$status, $r] = amPost($sa, ["action" => "client_send", "client" => 10, "body" => "Sam here, covering for Amy."]);
 check("client messages: and writes in it", $status === 200 && $r["message_row"]["side"] === "team", "HTTP $status " . json_encode($r));
 $pdo->exec("DELETE FROM client_messages WHERE id = " . (int) ($r["message_row"]["id"] ?? 0));
@@ -279,7 +305,7 @@ check("client messages: taken from Account Managers, Amy loses the chat", $statu
 [, $r] = amGet("action=client_list", $am);
 check("client messages: and the Clients tab", ($r["available"] ?? null) === false && $r["chats"] === [], json_encode($r));
 [, $r] = cmGet("action=thread", "tok-bob");
-check("client messages: Beta, with only Andy, falls to the Director", $r["managers"] === [] && ($r["director"]["name"] ?? null) === "Olivia", json_encode($r));
+check("client messages: Beta, with only Andy, has nobody to write to", $r["managers"] === [] && $r["can_send"] === false, json_encode($r));
 $pdo->exec("DELETE FROM role_permissions WHERE permission = 'messages.clients'");
 [$status] = amGet("action=client_thread&client=10", $am);
 check("client messages: back to the default, Amy has it again", $status === 200, "HTTP $status");
@@ -328,7 +354,7 @@ check("client messages: a teammate can't edit Alice's message", $status === 403,
 [$status] = amPost($am, ["action" => "client_edit", "client" => 10, "id" => $typo, "body" => "Hacked"]);
 check("client messages: nor can her account manager", $status === 403, "HTTP $status");
 [$status] = amPost($owner, ["action" => "client_delete", "client" => 10, "id" => $typo]);
-check("client messages: nor the Director reading it", $status === 403, "HTTP $status");
+check("client messages: nor the Director, who doesn't find it", $status === 404, "HTTP $status");
 [$status] = cmPost("tok-bob", ["action" => "delete", "id" => $typo]);
 check("client messages: another client doesn't find it", $status === 404, "HTTP $status");
 [$status, $r] = cmPost($alice, ["action" => "edit", "id" => $typo, "body" => "Can we move it?"]);
@@ -421,7 +447,7 @@ setSiteSetting($pdo, "mcp_clients_enabled", "1");
 check("v1 client messages: the client's chat, newest first", $status === 200 && count($r["data"]["items"]) === 2
     && $r["data"]["items"][0]["untrusted_content"]["body"] === "Budget is fine." && $r["data"]["items"][0]["side"] === "team"
     && $r["data"]["items"][0]["from"] === "Amy" && is_string($r["data"]["next_cursor"])
-    && array_column($r["data"]["account_managers"], "name") === ["Amy"] && $r["data"]["can_send"] === true,
+    && array_column($r["data"]["with"], "name") === ["Amy"] && $r["data"]["can_send"] === true && $r["data"]["chat"] === "team",
     "HTTP $status " . json_encode($r));
 $fixtures["my_messages"] = $r["data"] ?? null;
 
@@ -436,12 +462,11 @@ check("v1 client messages: the summary names the account manager and the words",
 $last = one($pdo, "SELECT user_id, sender_kind, sender_id, body FROM client_messages ORDER BY id DESC LIMIT 1");
 check("v1 client messages: it lands in Acme's chat as Alice", (int) $last["user_id"] === 10 && $last["sender_kind"] === "user"
     && (int) $last["sender_id"] === 10 && $last["body"] === "Sent by Alice's assistant", json_encode($last));
-[, $prep] = prepare("tok-nora", "send_my_message", ["body" => "Hello"]);
-check("v1 client messages: without an account manager it goes to the Director", strpos($prep["data"]["summary"] ?? "", "Olivia, the Director") !== false,
-    json_encode($prep));
+refusedChange("v1 client messages: without an account manager there's nobody to send to", "tok-nora", "send_my_message", ["body" => "Hello"], 409);
 [$status, $r] = get("me/messages.php", "tok-nora");
-check("v1 client messages: my_messages names the Director answering", $status === 200 && $r["data"]["account_managers"] === []
-    && $r["data"]["answered_by_director"]["name"] === "Olivia" && $r["data"]["can_send"] === true, "HTTP $status " . json_encode($r));
+check("v1 client messages: my_messages says so", $status === 200 && $r["data"]["with"] === [] && $r["data"]["can_send"] === false,
+    "HTTP $status " . json_encode($r));
+refusedChange("v1 client messages: nor to the Director, who hasn't written", "tok-nora", "send_my_message", ["body" => "Hello", "chat" => "director"], 404);
 refusedChange("v1 client messages: staff can't use the client's tool", $am, "send_my_message", ["body" => "Hello"], 404);
 [$status] = get("me/messages.php", $am);
 check("v1 client messages: staff are refused the client's view", $status === 403, "HTTP $status");
@@ -459,19 +484,31 @@ check("v1 client messages: Amy reads Acme's chat", $status === 200 && count($r["
     "HTTP $status " . json_encode($r));
 $fixtures["read_client_chat"] = $r["data"] ?? null;
 
-$v1Before = $chatReads();
 [$status, $r] = get("client-messages.php?client=10&limit=2", $owner);
-check("v1 client messages: the Director reads Acme's chat, read only", $status === 200 && ($r["data"]["access"] ?? null) === "observer"
-    && count($r["data"]["items"]) === 2, "HTTP $status " . json_encode($r));
-$readsNow = $chatReads();
-get("client-messages.php?client=10&limit=2&cursor=" . urlencode($r["data"]["next_cursor"]), $owner);
-check("v1 client messages: the Director's visit is logged, the next page isn't", $readsNow === $v1Before + 1 && $chatReads() === $readsNow);
-[$status] = post("api/v1/client-messages.php", $owner, ["client" => 10]);
-check("v1 client messages: the Director can't mark it read", $status === 403, "HTTP $status");
-refusedChange("v1 client messages: the Director can't write in it", $owner, "send_client_message", ["client" => 10, "body" => "Hi"], 403);
+check("v1 client messages: the Director reads their own chat with Acme, not Amy's", $status === 200 && ($r["data"]["chat"] ?? null) === "director"
+    && $r["data"]["items"] === [], "HTTP $status " . json_encode($r));
+[$prep] = change("v1 client messages: the Director writes to Acme", $owner, "send_client_message", ["client" => 10, "body" => "Hi from Olivia"]);
+check("v1 client messages: the summary says the account managers don't see it", strpos($prep["data"]["summary"] ?? "", "account managers don't see") !== false, json_encode($prep));
+[$status, $r] = get("me/messages.php?chat=director", $alice);
+check("v1 client messages: Alice reads the Director's chat", $status === 200 && $r["data"]["chat"] === "director"
+    && ($r["data"]["items"][0]["from"] ?? null) === "Olivia" && array_column($r["data"]["with"], "name") === ["Olivia"]
+    && array_column($r["data"]["chats"], "chat") === ["team", "director"], "HTTP $status " . json_encode($r));
+[$prep] = change("v1 client messages: send_my_message to the Director", $alice, "send_my_message", ["body" => "Hi Olivia", "chat" => "director"]);
+check("v1 client messages: the summary names the Director", strpos($prep["data"]["summary"] ?? "", "Olivia, the Director") !== false, json_encode($prep));
+$last = one($pdo, "SELECT user_id, channel, sender_kind, body FROM client_messages ORDER BY id DESC LIMIT 1");
+check("v1 client messages: it lands in Acme's chat with the Director", (int) $last["user_id"] === 10 && $last["channel"] === "director"
+    && $last["sender_kind"] === "user" && $last["body"] === "Hi Olivia", json_encode($last));
+[$status, $r] = post("api/v1/client-messages.php", $owner, ["client" => 10]);
+check("v1 client messages: the Director marks their chat read", $status === 200 && $r["data"]["unread_count"] === 0, "HTTP $status " . json_encode($r));
 [, $r] = get("client-messages.php", $owner);
 check("v1 client messages: the Director lists every client", count($r["data"]["items"] ?? []) === count(allClientChatIds($pdo))
-    && in_array("observer", array_column($r["data"]["items"], "access"), true), json_encode($r));
+    && ($r["data"]["chat"] ?? null) === "director", json_encode($r));
+[, $r] = get("client-messages.php?client=10", $am);
+check("v1 client messages: Amy's read_client_chat never has the Director's", strpos(json_encode($r), "Olivia") === false, json_encode($r));
+[$status] = get("me/messages.php?chat=director", "tok-bob");
+check("v1 client messages: another client has no Director's chat", $status === 404, "HTTP $status");
+$pdo->exec("DELETE FROM client_messages WHERE channel = 'director'");
+$pdo->exec("DELETE FROM client_message_reads WHERE channel = 'director'");
 
 foreach (["a super admin on the team" => $sa, "another account manager" => $am2] as $who => $token) {
     [$status] = get("client-messages.php?client=10", $token);
@@ -546,13 +583,11 @@ $pdo->exec("DELETE FROM client_messages WHERE sender_kind = 'system'");
 
 [$status, $r] = amGet("action=client_preview&client=10", $am);
 $newest = one($pdo, "SELECT MAX(id) AS id FROM client_messages WHERE user_id = 10")["id"];
-check("profile: Amy gets the last 3 messages of Acme's chat", $status === 200 && $r["access"] === "team"
+check("profile: Amy gets the last 3 messages of Acme's chat", $status === 200 && $r["chat"] === "team"
     && count($r["messages"]) === 3 && end($r["messages"])["id"] === (int) $newest && is_int($r["unread"]), "HTTP $status " . json_encode($r));
-$visits = $chatReads();
 [$status, $r] = amGet("action=client_preview&client=10", $owner);
-$event = one($pdo, "SELECT summary FROM admin_events WHERE action = 'client.chat_read' ORDER BY id DESC LIMIT 1");
-check("profile: the Director sees them read only, and it is logged like a visit", $status === 200 && $r["access"] === "observer"
-    && $r["unread"] === 0 && $chatReads() === $visits + 1 && strpos($event["summary"], "client profile") !== false, "HTTP $status " . json_encode([$r, $event]));
+check("profile: the Director sees their own chat with the client, never Amy's", $status === 200 && $r["chat"] === "director"
+    && $r["messages"] === [] && $r["unread"] === 0, "HTTP $status " . json_encode($r));
 foreach (["an admin who can't open the chat" => $seo, "another client's account manager" => $am2] as $who => $token) {
     [$status] = amGet("action=client_preview&client=10", $token);
     check("profile: $who gets no Messages section", $status === 404, "HTTP $status");
@@ -564,6 +599,8 @@ check("profile: a client is refused", $status === 403, "HTTP $status");
 
 check("client messages: Tracking's Changes records nothing about them",
     (int) one($pdo, "SELECT COUNT(*) AS n FROM admin_events WHERE summary LIKE '%launch%' OR summary LIKE '%Budget%' OR action LIKE 'message.%'")["n"] === 0);
+check("client messages: nobody's reading is logged in Tracking",
+    (int) one($pdo, "SELECT COUNT(*) AS n FROM admin_events WHERE action = 'client.chat_read'")["n"] === 0);
 check("client messages: nothing reaches the notifications inbox",
     (int) one($pdo, "SELECT COUNT(*) AS n FROM notifications WHERE body LIKE '%launch%' OR title LIKE '%launch%' OR body LIKE '%Budget%'")["n"] === 0);
 

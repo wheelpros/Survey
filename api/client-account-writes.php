@@ -229,11 +229,11 @@ function mergeClientAccounts(PDO $pdo, array $admin, $sourceId, $targetId)
             ")->execute([$sourceId, $targetId]);
         }
 
-        // A staff member's read marker in both chats: the target's stands.
+        // A reader's marker in the same chat of both accounts: the target's stands.
         if (clientTableExists($pdo, "client_message_reads")) {
             $pdo->prepare("
                 DELETE s FROM client_message_reads s
-                JOIN client_message_reads t ON t.reader_kind = s.reader_kind AND t.reader_id = s.reader_id AND t.user_id = ?
+                JOIN client_message_reads t ON t.channel = s.channel AND t.reader_kind = s.reader_kind AND t.reader_id = s.reader_id AND t.user_id = ?
                 WHERE s.user_id = ?
             ")->execute([$targetId, $sourceId]);
         }

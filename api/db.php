@@ -2528,13 +2528,33 @@ function ensureMessageEditColumns(PDO $pdo, $table)
 }
 
 /*
-| A client account's chat with its account managers (api/client-message-writes.php).
-| One chat per account, so the messages hang straight off the account's id
+| A client account's chats: with its account managers, and with the Director
+| (api/client-message-writes.php), told apart by channel ('team', 'director').
+| The messages hang straight off the account's id
 | (user_id, the owner's users.id) - delete-client.php and the account merge find
 | them by that column like every other client table. Each person's read
 | marker, and how far they have been emailed, is a row of client_message_reads.
 | sql/client_messages.sql is the manual version.
 */
+/** The channel columns, for tables made when an account had one chat: everything there is the team chat. */
+function ensureClientChatChannels(PDO $pdo)
+{
+    $stmt = $pdo->prepare("
+        SELECT TABLE_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'channel'
+          AND TABLE_NAME IN ('client_messages', 'client_message_reads')
+    ");
+    $stmt->execute();
+    $done = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+    if (!in_array("client_messages", $done, true)) {
+        $pdo->exec("ALTER TABLE client_messages ADD COLUMN channel VARCHAR(10) NOT NULL DEFAULT 'team' AFTER user_id, ADD KEY idx_chat (user_id, channel, id)");
+    }
+    if (!in_array("client_message_reads", $done, true)) {
+        $pdo->exec("ALTER TABLE client_message_reads ADD COLUMN channel VARCHAR(10) NOT NULL DEFAULT 'team' AFTER user_id, DROP PRIMARY KEY, ADD PRIMARY KEY (user_id, channel, reader_kind, reader_id)");
+    }
+}
+
 function ensureClientMessageTables(PDO $pdo)
 {
     static $done = false;
@@ -2548,6 +2568,7 @@ function ensureClientMessageTables(PDO $pdo)
             CREATE TABLE IF NOT EXISTS client_messages (
               id          BIGINT AUTO_INCREMENT PRIMARY KEY,
               user_id     INT         NOT NULL,
+              channel     VARCHAR(10) NOT NULL DEFAULT 'team',
               sender_kind VARCHAR(10) NOT NULL,
               sender_id   INT         NOT NULL,
               sender_name VARCHAR(190) NOT NULL DEFAULT '',
@@ -2556,17 +2577,19 @@ function ensureClientMessageTables(PDO $pdo)
               edited_at   TIMESTAMP       NULL DEFAULT NULL,
               deleted_at  TIMESTAMP       NULL DEFAULT NULL,
               KEY idx_account (user_id, id),
+              KEY idx_chat (user_id, channel, id),
               KEY idx_created (created_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         ");
         $pdo->exec("
             CREATE TABLE IF NOT EXISTS client_message_reads (
               user_id          INT         NOT NULL,
+              channel          VARCHAR(10) NOT NULL DEFAULT 'team',
               reader_kind      VARCHAR(10) NOT NULL,
               reader_id        INT         NOT NULL,
               last_read_id     BIGINT      NOT NULL DEFAULT 0,
               emailed_up_to_id BIGINT      NOT NULL DEFAULT 0,
-              PRIMARY KEY (user_id, reader_kind, reader_id),
+              PRIMARY KEY (user_id, channel, reader_kind, reader_id),
               KEY idx_reader (reader_kind, reader_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         ");
@@ -2578,6 +2601,7 @@ function ensureClientMessageTables(PDO $pdo)
         ");
         $pdo->exec("INSERT IGNORE INTO client_message_jobs (name) VALUES ('email_sweep')");
         ensureMessageEditColumns($pdo, "client_messages");
+        ensureClientChatChannels($pdo);
     } catch (PDOException $e) {
         // Read-only DB user: run sql/client_messages.sql by hand.
     }

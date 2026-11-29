@@ -2,23 +2,28 @@
 
 /*
 |--------------------------------------------------------------------------
-| Messages for a client: their account's chat with its account managers
+| Messages for a client: their account's chats with its team
 |--------------------------------------------------------------------------
 |
 | Backs messages.html and the client sidebar badge (assets/messages-badge.js).
 |
-|   GET  ?action=thread[&after=|before=][&since=]  the chat, its account managers, who has read what
+|   GET  ?action=thread[&chat=][&after=|before=][&since=]  a chat, who is in it, who has read what
 |   GET  ?action=count                     my unread total and newest incoming id, for the badge
-|   POST {"action":"send","body":"..."}
-|   POST {"action":"edit","id":5,"body":"..."}   my own message, for 5 minutes
-|   POST {"action":"delete","id":5}              likewise
-|   POST {"action":"read"}
+|   POST {"action":"send","chat":"team","body":"..."}
+|   POST {"action":"edit","chat":"team","id":5,"body":"..."}   my own message, for 5 minutes
+|   POST {"action":"delete","chat":"team","id":5}              likewise
+|   POST {"action":"read","chat":"team"}
+|
+| chat is "team" (the default) - the account managers - or "director", the
+| Director's chat, which is "not found" until the Director has written first.
+| Every thread reply lists the chats the client has ("chats"), with their
+| unread counts, so the page knows when the Director's appears.
 |
 | A thread reply carries "clock", the server's time; a poll sends it back as
 | since= and gets "changed" - the messages edited or deleted since - along
 | with the new ones (message-edits.php).
 |
-| A client on a browser session only, and only their own account's chat - the
+| A client on a browser session only, and only their own account's chats - the
 | account comes from the session, never from the request. Staff open the same
 | chat from admin-messages.php; a client's AI connection through
 | api/v1/me/messages.php. The rules are client-message-writes.php's.
@@ -66,13 +71,13 @@ ensureClientMessageTables($pdo);
 
 $input = json_decode(file_get_contents("php://input"), true) ?: [];
 $action = $_GET["action"] ?? $input["action"] ?? "";
+$channel = (string) ($_GET["chat"] ?? $input["chat"] ?? CLIENT_CHAT_TEAM);
 
 try {
-    $account = openClientChat($pdo, $p);
+    $account = openClientChat($pdo, $p, null, $action === "count" ? CLIENT_CHAT_TEAM : $channel);
 } catch (PortalWriteError $e) {
     reply(false, $e->getMessage(), [], $e->status);
 }
-$accountId = (int) $account["id"];
 
 if ($action === "count") {
     runClientMessageSweep($pdo);
@@ -83,26 +88,34 @@ if ($action === "count") {
 }
 
 if ($action === "thread") {
-    $managers = clientChatManagers($pdo, $accountId);
-    $director = $managers ? null : clientChatDirector($pdo);
+    $team = clientChatTeam($pdo, $account["id"], $account["channel"]);
     $clock = messageClock($pdo);
     $after = (int) ($_GET["after"] ?? 0);
-    [$rows, $hasOlder] = clientChatMessages($pdo, $accountId, $after, (int) ($_GET["before"] ?? 0));
-    $changed = $after > 0 && (int) ($_GET["since"] ?? 0) > 0 ? clientChatChanged($pdo, $accountId, $after, (int) $_GET["since"]) : [];
+    [$rows, $hasOlder] = clientChatMessages($pdo, $account, $after, (int) ($_GET["before"] ?? 0));
+    $changed = $after > 0 && (int) ($_GET["since"] ?? 0) > 0 ? clientChatChanged($pdo, $account, $after, (int) $_GET["since"]) : [];
+    $director = directorChatStarted($pdo, $account["id"]) ? clientChatDirector($pdo) : null;
     $row = function ($m) use ($p) {
         return clientMessageRow($m, $p);
     };
 
+    $chats = [];
+    foreach (clientUnreadByChannel($pdo, $p) as $name => $unread) {
+        $chats[] = ["chat" => $name, "unread" => $unread];
+    }
+
     reply(true, "", [
-        "managers" => array_map("clientChatManagerRow", $managers),
-        // No account manager yet: the Director answers until one is assigned.
+        "chat" => $account["channel"],
+        "chats" => $chats,
+        // The account managers, or the Director: who this chat is with.
+        "managers" => array_map("clientChatManagerRow", $team),
+        // The Director, once they have written to this client - null until then.
         "director" => $director ? clientChatManagerRow($director) : null,
-        "can_send" => $managers || $director,
+        "can_send" => (bool) $team,
         "messages" => array_map($row, $rows),
         "changed" => array_map($row, $changed),
         "clock" => $clock,
         "has_older" => $hasOlder,
-        "seen_by" => clientChatSeenBy($pdo, $p, $accountId),
+        "seen_by" => clientChatSeenBy($pdo, $p, $account),
     ]);
 }
 

@@ -2,31 +2,39 @@
 
 /*
 |--------------------------------------------------------------------------
-| Client messages: a client account's chat with its account managers
+| Client messages: a client account's chats with its team
 |--------------------------------------------------------------------------
 |
 | Used by api/client-messages.php (the client's page), api/admin-messages.php
 | (the Clients tab of the staff page) and api/v1 (the MCP), so a message is
 | checked, rate limited and stored the same way from all three.
 |
-| One chat per client account. On the client's side, everyone on the account
-| (the owner and the teammates they invited) reads and writes it. On the team's
-| side, the admins on the client's team today (admin_user_assignments) who
-| hold "Write to clients in Messages" (messages.clients - Account Managers
-| unless the Director changes it in Settings > Permissions); this file calls
-| them the account managers. The Director reads every client's chat
-| but can't write in it or move anyone's read marker, and each visit is
-| logged in Tracking (who opened which client's chat, never what it says).
-| Nobody else reaches it - not a super admin or admin on the same client, not
-| another client. A chat that isn't the caller's is "not found", the same as
-| a missing one.
+| A client account has up to two chats, told apart by client_messages.channel:
 |
-| The chat belongs to the account, not to the people in it: a new account
-| manager reads the whole history, one taken off the team loses it at once.
-| A client with no account manager still writes: the Director is the team
-| side of that chat until one is assigned - reads and writes it, has it in
-| their unread count, gets its email - and goes back to reading only once
-| an account manager is there (clientChatTeam(), unmanagedClientIds()).
+|   team      with its account managers - the admins on the client's team
+|             today (admin_user_assignments) who hold "Write to clients in
+|             Messages" (messages.clients - Account Managers unless the
+|             Director changes it in Settings > Permissions). With none
+|             assigned, the client can read the chat but not write in it.
+|   director  with the Director. The Director starts it: the client doesn't
+|             see it, and can't write in it, until the Director has sent the
+|             first message (directorChatStarted()).
+|
+| On the client's side, everyone on the account (the owner and the teammates
+| they invited) reads and writes both. Each chat is private to the people in
+| it: the Director never sees the account managers' chat, the account
+| managers never see the Director's, and nobody else on the staff side - a
+| super admin or admin on the same client - reaches either. A chat that isn't
+| the caller's is "not found", the same as a missing one.
+|
+| An admin is only ever on one side of the two: the Director in the director
+| chat of every client, an account manager in the team chat of the clients
+| they manage (clientChatChannelOf()). So staff calls name the client, never
+| the channel.
+|
+| The team chat belongs to the account, not to the people in it: a new
+| account manager reads the whole history, one taken off the team loses it
+| at once.
 |
 | Text only, like the staff chat. Nothing a message says reaches Tracking or
 | the notifications inbox. The one other way out is the email: someone with a
@@ -49,15 +57,14 @@ const CLIENT_MESSAGE_EMAIL_AFTER = 900;      // seconds unread before an email
 const CLIENT_MESSAGE_EMAIL_WINDOW_DAYS = 7;  // older messages never email
 const CLIENT_MESSAGE_SWEEP_EVERY = 60;       // seconds between email sweeps
 
+// client_messages.channel
+const CLIENT_CHAT_TEAM = "team";
+const CLIENT_CHAT_DIRECTOR = "director";
+const CLIENT_CHAT_CHANNELS = [CLIENT_CHAT_TEAM, CLIENT_CHAT_DIRECTOR];
+
 const CLIENT_CHAT_NOT_FOUND = "No client chat with that id among the clients you manage.";
 const CLIENT_CHAT_NO_MANAGER = "Your account manager hasn't been assigned yet. You can send messages once they have.";
-const CLIENT_CHAT_READ_ONLY = "You are reading this chat as the Director. You can't write here.";
-
-/* How the caller is in a chat (openClientChat()'s "access"):
-     client    someone on the account
-     team      one of its account managers
-     observer  the Director, reading - no sending, no read marker, logged */
-const CLIENT_CHAT_OBSERVER = "observer";
+const CLIENT_CHAT_NO_DIRECTOR = "The Director hasn't written to you. You can reply once they have.";
 
 // sender_kind of a note the portal writes into a chat (the handover), not a person.
 const CLIENT_MESSAGE_SYSTEM = "system";
@@ -86,7 +93,7 @@ const CLIENT_CHAT_PERMISSION = "messages.clients";
 /**
  * Every admin who can be on the team side of a client chat they are
  * assigned to: the active admins holding messages.clients. Never the
- * Director, who holds every permission and has their own way in.
+ * Director, who holds every permission and has a chat of their own.
  */
 function clientChatWriterIds(PDO $pdo)
 {
@@ -124,7 +131,7 @@ function clientChatManagers(PDO $pdo, $accountId)
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
-/** The Director while their account is active: who answers a client with no account manager. */
+/** The Director while their account is active. */
 function clientChatDirector(PDO $pdo)
 {
     $row = $pdo->query("
@@ -136,31 +143,32 @@ function clientChatDirector(PDO $pdo)
 }
 
 /**
- * The team side of an account's chat today: its account managers, or the
- * Director while it has none - so a client is never left with nobody to
- * write to. Who is emailed, and whose reading counts as "Seen".
+ * The staff side of one chat today: the account managers for the team chat,
+ * the Director for theirs. Who is emailed, and whose reading counts as "Seen".
  */
-function clientChatTeam(PDO $pdo, $accountId)
+function clientChatTeam(PDO $pdo, $accountId, $channel = CLIENT_CHAT_TEAM)
 {
-    $managers = clientChatManagers($pdo, $accountId);
-    if ($managers) {
-        return $managers;
+    if ($channel === CLIENT_CHAT_DIRECTOR) {
+        $director = clientChatDirector($pdo);
+        return $director ? [$director] : [];
     }
-    $director = clientChatDirector($pdo);
-    return $director ? [$director] : [];
+    return clientChatManagers($pdo, $accountId);
 }
 
-/** Approved accounts without an account manager: the Director is their team side. */
-function unmanagedClientIds(PDO $pdo)
+/** Whether the Director has written in the account's director chat - until then the client has no such chat. */
+function directorChatStarted(PDO $pdo, $accountId)
 {
-    return array_map("intval", $pdo->query("
-        SELECT u.id FROM users u
-        WHERE u.approved = 1 AND u.account_owner_id IS NULL
-          AND NOT EXISTS (
-              SELECT 1 FROM admin_user_assignments aua JOIN admins a ON a.id = aua.admin_id
-              WHERE aua.user_id = u.id AND " . clientChatWriterClause($pdo) . "
-          )
-    ")->fetchAll(PDO::FETCH_COLUMN));
+    $stmt = $pdo->prepare("
+        SELECT 1 FROM client_messages WHERE user_id = ? AND channel = ? AND sender_kind = 'admin' LIMIT 1
+    ");
+    $stmt->execute([(int) $accountId, CLIENT_CHAT_DIRECTOR]);
+    return (bool) $stmt->fetchColumn();
+}
+
+/** The channels the client sees: the team chat, and the Director's once it has started. */
+function clientChannelsFor(PDO $pdo, $accountId)
+{
+    return directorChatStarted($pdo, $accountId) ? CLIENT_CHAT_CHANNELS : [CLIENT_CHAT_TEAM];
 }
 
 /** Everyone on the client's side who can sign in: the owner and teammates. */
@@ -169,10 +177,15 @@ function clientChatPeople(PDO $pdo, $accountId)
     return clientAccountPeople($pdo, $accountId);
 }
 
+/** The one chat of a client's an admin can be in: the Director's own, or the team chat. */
+function clientChatChannelOf(array $admin)
+{
+    return isDirector($admin) ? CLIENT_CHAT_DIRECTOR : CLIENT_CHAT_TEAM;
+}
+
 /**
- * The accounts whose chat this admin is on the team side of: the ones they
- * are account manager of, and for the Director the ones with no account
- * manager. None for anyone else.
+ * The accounts whose chat this admin is in: the ones they are account
+ * manager of, and for the Director every client. None for anyone else.
  */
 function managedClientIds(PDO $pdo, array $admin)
 {
@@ -180,7 +193,7 @@ function managedClientIds(PDO $pdo, array $admin)
         return [];
     }
     if (isDirector($admin)) {
-        return unmanagedClientIds($pdo);
+        return allClientChatIds($pdo);
     }
     if (!in_array((int) $admin["id"], clientChatWriterIds($pdo), true)) {
         return [];
@@ -195,7 +208,7 @@ function managedClientIds(PDO $pdo, array $admin)
     return array_map("intval", $stmt->fetchAll(PDO::FETCH_COLUMN));
 }
 
-/** Every approved client account's id - the chats the Director can read. */
+/** Every approved client account's id - the clients the Director can write to. */
 function allClientChatIds(PDO $pdo)
 {
     return array_map("intval", $pdo->query("
@@ -205,52 +218,33 @@ function allClientChatIds(PDO $pdo)
 
 /**
  * The chat $p may open: the account's row, plus "side" - "client" for
- * someone on the account, "team" for the staff side - and "access" (see
- * CLIENT_CHAT_OBSERVER). A client always gets their own account's chat,
- * whatever $accountId says. Throws PortalWriteError 404 for anything else.
+ * someone on the account, "team" for the staff side - and "channel". A
+ * client always gets their own account's chat, whatever $accountId says, and
+ * picks the channel; the Director's is "not found" until it has started.
+ * Staff get the one channel they are in. Throws PortalWriteError 404 for
+ * anything else.
  */
-function openClientChat(PDO $pdo, array $p, $accountId = null)
+function openClientChat(PDO $pdo, array $p, $accountId = null, $channel = CLIENT_CHAT_TEAM)
 {
     if ($p["kind"] === "user") {
         $account = clientChatAccount($pdo, $p["account_id"]);
         if (!$account) {
             throw new PortalWriteError("Your account can't use Messages right now.", 404);
         }
-        return $account + ["side" => "client", "access" => "client"];
+        if (!in_array($channel, CLIENT_CHAT_CHANNELS, true)) {
+            throw new PortalWriteError("No chat with that name.", 404);
+        }
+        if ($channel === CLIENT_CHAT_DIRECTOR && !directorChatStarted($pdo, $account["id"])) {
+            throw new PortalWriteError(CLIENT_CHAT_NO_DIRECTOR, 404);
+        }
+        return $account + ["side" => "client", "channel" => $channel];
     }
 
     $accountId = (int) $accountId;
     if ($accountId > 0 && in_array($accountId, managedClientIds($pdo, $p), true)) {
-        return clientChatAccount($pdo, $accountId) + ["side" => "team", "access" => "team"];
-    }
-    if ($accountId > 0 && isDirector($p) && ($account = clientChatAccount($pdo, $accountId))) {
-        return $account + ["side" => "team", "access" => CLIENT_CHAT_OBSERVER];
+        return clientChatAccount($pdo, $accountId) + ["side" => "team", "channel" => clientChatChannelOf($p)];
     }
     throw new PortalWriteError(CLIENT_CHAT_NOT_FOUND, 404);
-}
-
-/** Throws 403 unless $chat is one the caller writes in and keeps a read marker for. */
-function requireClientChatMember(array $chat)
-{
-    if (($chat["access"] ?? "") === CLIENT_CHAT_OBSERVER) {
-        throw new PortalWriteError(CLIENT_CHAT_READ_ONLY, 403);
-    }
-}
-
-/**
- * Records in Tracking that the Director opened $chat to read it: who, and
- * which client - never a word of the chat. Only for an observer's visit;
- * the people in the chat are not logged.
- */
-function logClientChatVisit(PDO $pdo, array $chat, $where = "Messages")
-{
-    if (($chat["access"] ?? "") !== CLIENT_CHAT_OBSERVER) {
-        return;
-    }
-    require_once __DIR__ . "/events.php";
-    $label = trim((string) $chat["company_name"]) !== "" ? (string) $chat["company_name"] : (string) $chat["name"];
-    logEvent($pdo, EVENT_CLIENT_CHAT_READ, "user", (int) $chat["id"], $label,
-        "Read " . $label . "'s client chat as the Director (" . $where . ")", (int) $chat["id"]);
 }
 
 /** The sender kind of the other side: what counts as unread for $p. */
@@ -269,7 +263,7 @@ function clientChatOtherKind(array $p)
 function clientMessageSelect()
 {
     return "
-        SELECT m.id, m.user_id, m.sender_kind, m.sender_id, m.sender_name, m.body, m.created_at,
+        SELECT m.id, m.user_id, m.channel, m.sender_kind, m.sender_id, m.sender_name, m.body, m.created_at,
                UNIX_TIMESTAMP(m.created_at) AS created_ts, " . messageEditColumns("m") . ",
                COALESCE(a.name, u.name) AS live_name
         FROM client_messages m
@@ -294,12 +288,13 @@ function clientMessageRow(array $m, array $p)
     $name = (string) ($m["live_name"] ?? "") !== "" ? (string) $m["live_name"] : (string) $m["sender_name"];
     $mine = isOwnClientMessage($m, $p);
     $edits = messageEditFields($m, $mine);
+    $teamName = ($m["channel"] ?? CLIENT_CHAT_TEAM) === CLIENT_CHAT_DIRECTOR ? "Director" : "Account manager";
 
     return [
         "id"         => (int) $m["id"],
         "side"       => $side,
         "mine"       => $mine,
-        "sender"     => ["id" => (int) $m["sender_id"], "name" => $name !== "" ? $name : ($side === "team" ? "Account manager" : "Teammate")],
+        "sender"     => ["id" => (int) $m["sender_id"], "name" => $name !== "" ? $name : ($side === "team" ? $teamName : "Teammate")],
         "body"       => $edits["deleted"] ? "" : (string) $m["body"],
         "created_at" => (string) $m["created_at"],
         "created_ts" => (int) $m["created_ts"],
@@ -307,50 +302,51 @@ function clientMessageRow(array $m, array $p)
 }
 
 /**
- * A page of the chat, oldest first: [$rows, $hasOlder]. $after > 0 is
- * polling (everything newer, $hasOlder null); otherwise the latest page, or
- * the page before $before.
+ * A page of $chat (openClientChat()), oldest first: [$rows, $hasOlder].
+ * $after > 0 is polling (everything newer, $hasOlder null); otherwise the
+ * latest page, or the page before $before.
  */
-function clientChatMessages(PDO $pdo, $accountId, $after = 0, $before = 0, $limit = CLIENT_MESSAGE_PAGE_SIZE)
+function clientChatMessages(PDO $pdo, array $chat, $after = 0, $before = 0, $limit = CLIENT_MESSAGE_PAGE_SIZE)
 {
-    $accountId = (int) $accountId;
+    $key = [(int) $chat["id"], (string) $chat["channel"]];
 
     if ($after > 0) {
-        $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.user_id = ? AND m.id > ? ORDER BY m.id ASC LIMIT 200");
-        $stmt->execute([$accountId, (int) $after]);
+        $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.user_id = ? AND m.channel = ? AND m.id > ? ORDER BY m.id ASC LIMIT 200");
+        $stmt->execute(array_merge($key, [(int) $after]));
         return [$stmt->fetchAll(PDO::FETCH_ASSOC), null];
     }
 
     $stmt = $pdo->prepare(
-        clientMessageSelect() . " WHERE m.user_id = ?" . ($before > 0 ? " AND m.id < ?" : "")
+        clientMessageSelect() . " WHERE m.user_id = ? AND m.channel = ?" . ($before > 0 ? " AND m.id < ?" : "")
         . " ORDER BY m.id DESC LIMIT " . ((int) $limit + 1)
     );
-    $stmt->execute($before > 0 ? [$accountId, (int) $before] : [$accountId]);
+    $stmt->execute($before > 0 ? array_merge($key, [(int) $before]) : $key);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     return [array_reverse(array_slice($rows, 0, (int) $limit)), count($rows) > $limit];
 }
 
 /**
- * Messages up to $upToId edited or deleted since $since (a messageClock()
- * value) - what a poll needs besides the new ones.
+ * Messages of $chat up to $upToId edited or deleted since $since (a
+ * messageClock() value) - what a poll needs besides the new ones.
  */
-function clientChatChanged(PDO $pdo, $accountId, $upToId, $since)
+function clientChatChanged(PDO $pdo, array $chat, $upToId, $since)
 {
     [$clause, $params] = messageChangedClause($since);
-    $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.user_id = ? AND m.id <= ? AND $clause ORDER BY m.id ASC LIMIT 200");
-    $stmt->execute(array_merge([(int) $accountId, (int) $upToId], $params));
+    $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.user_id = ? AND m.channel = ? AND m.id <= ? AND $clause ORDER BY m.id ASC LIMIT 200");
+    $stmt->execute(array_merge([(int) $chat["id"], (string) $chat["channel"], (int) $upToId], $params));
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
-/** Newest first, up to $limit + 1 rows older than $beforeId (null: from the latest) - api/v1's paging. */
-function clientChatNewestFirst(PDO $pdo, $accountId, $beforeId, $limit)
+/** Newest first, up to $limit + 1 rows of $chat older than $beforeId (null: from the latest) - api/v1's paging. */
+function clientChatNewestFirst(PDO $pdo, array $chat, $beforeId, $limit)
 {
+    $key = [(int) $chat["id"], (string) $chat["channel"]];
     $stmt = $pdo->prepare(
-        clientMessageSelect() . " WHERE m.user_id = ?" . ($beforeId !== null ? " AND m.id < ?" : "")
+        clientMessageSelect() . " WHERE m.user_id = ? AND m.channel = ?" . ($beforeId !== null ? " AND m.id < ?" : "")
         . " ORDER BY m.id DESC LIMIT " . ((int) $limit + 1)
     );
-    $stmt->execute($beforeId !== null ? [(int) $accountId, (int) $beforeId] : [(int) $accountId]);
+    $stmt->execute($beforeId !== null ? array_merge($key, [(int) $beforeId]) : $key);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -379,16 +375,17 @@ function clientMessageById(PDO $pdo, $id)
 }
 
 /**
- * Who on the other side of $p has read how far: [{name, last_read_id}], for
- * the people in the chat today. The page marks its side's last message "Seen".
+ * Who on the other side of $p in $chat has read how far: [{name,
+ * last_read_id}], for the people in the chat today. The page marks its
+ * side's last message "Seen".
  */
-function clientChatSeenBy(PDO $pdo, array $p, $accountId)
+function clientChatSeenBy(PDO $pdo, array $p, array $chat)
 {
-    $people = $p["kind"] === "user" ? clientChatTeam($pdo, $accountId) : clientChatPeople($pdo, $accountId);
-    $kind = clientChatOtherKind($p);
+    $accountId = (int) $chat["id"];
+    $people = $p["kind"] === "user" ? clientChatTeam($pdo, $accountId, $chat["channel"]) : clientChatPeople($pdo, $accountId);
 
-    $stmt = $pdo->prepare("SELECT reader_id, last_read_id FROM client_message_reads WHERE user_id = ? AND reader_kind = ?");
-    $stmt->execute([(int) $accountId, $kind]);
+    $stmt = $pdo->prepare("SELECT reader_id, last_read_id FROM client_message_reads WHERE user_id = ? AND channel = ? AND reader_kind = ?");
+    $stmt->execute([$accountId, (string) $chat["channel"], clientChatOtherKind($p)]);
     $reads = array_map("intval", $stmt->fetchAll(PDO::FETCH_KEY_PAIR));
 
     return array_map(function ($person) use ($reads) {
@@ -396,8 +393,8 @@ function clientChatSeenBy(PDO $pdo, array $p, $accountId)
     }, $people);
 }
 
-/** How many messages from the other side $p hasn't read, in the given chats. */
-function clientUnreadIn(PDO $pdo, array $p, array $accountIds)
+/** How many messages from the other side $p hasn't read, in the given accounts' $channel chats. */
+function clientUnreadIn(PDO $pdo, array $p, array $accountIds, $channel)
 {
     if (!$accountIds) {
         return [];
@@ -406,79 +403,91 @@ function clientUnreadIn(PDO $pdo, array $p, array $accountIds)
     $stmt = $pdo->prepare("
         SELECT m.user_id, COUNT(*) AS n
         FROM client_messages m
-        LEFT JOIN client_message_reads r ON r.user_id = m.user_id AND r.reader_kind = ? AND r.reader_id = ?
-        WHERE m.user_id IN ($marks) AND m.sender_kind = ? AND m.id > COALESCE(r.last_read_id, 0) AND m.deleted_at IS NULL
+        LEFT JOIN client_message_reads r ON r.user_id = m.user_id AND r.channel = m.channel AND r.reader_kind = ? AND r.reader_id = ?
+        WHERE m.user_id IN ($marks) AND m.channel = ? AND m.sender_kind = ? AND m.id > COALESCE(r.last_read_id, 0) AND m.deleted_at IS NULL
         GROUP BY m.user_id
     ");
-    $stmt->execute(array_merge([$p["kind"], (int) $p["id"]], array_map("intval", $accountIds), [clientChatOtherKind($p)]));
+    $stmt->execute(array_merge([$p["kind"], (int) $p["id"]], array_map("intval", $accountIds), [$channel, clientChatOtherKind($p)]));
     return array_map("intval", $stmt->fetchAll(PDO::FETCH_KEY_PAIR));
 }
 
-/** The chats $p is in: the client's one account, or the accounts they manage. */
-function clientChatIdsFor(PDO $pdo, array $p)
+/** A client's unread count in each of their chats: [channel => n], the Director's only once it has started. */
+function clientUnreadByChannel(PDO $pdo, array $p)
 {
-    if ($p["kind"] === "user") {
-        return clientChatAccount($pdo, $p["account_id"]) ? [(int) $p["account_id"]] : [];
+    $accountId = (int) $p["account_id"];
+    if (!clientChatAccount($pdo, $accountId)) {
+        return [];
     }
-    return managedClientIds($pdo, $p);
+    $counts = [];
+    foreach (clientChannelsFor($pdo, $accountId) as $channel) {
+        $counts[$channel] = clientUnreadIn($pdo, $p, [$accountId], $channel)[$accountId] ?? 0;
+    }
+    return $counts;
 }
 
 /** $p's unread total across their client chats. */
 function clientMessageUnreadCount(PDO $pdo, array $p)
 {
-    return array_sum(clientUnreadIn($pdo, $p, clientChatIdsFor($pdo, $p)));
+    if ($p["kind"] === "user") {
+        return array_sum(clientUnreadByChannel($pdo, $p));
+    }
+    return array_sum(clientUnreadIn($pdo, $p, managedClientIds($pdo, $p), clientChatChannelOf($p)));
 }
 
 /** The newest message from the other side in any of $p's chats, read or not - for the new message sound. */
 function clientMessageLatestIncoming(PDO $pdo, array $p)
 {
-    $ids = clientChatIdsFor($pdo, $p);
+    if ($p["kind"] === "user") {
+        $ids = clientChatAccount($pdo, $p["account_id"]) ? [(int) $p["account_id"]] : [];
+        $channel = null;
+    } else {
+        $ids = managedClientIds($pdo, $p);
+        $channel = clientChatChannelOf($p);
+    }
     if (!$ids) {
         return 0;
     }
     $marks = implode(",", array_fill(0, count($ids), "?"));
-    $stmt = $pdo->prepare("SELECT COALESCE(MAX(id), 0) FROM client_messages WHERE user_id IN ($marks) AND sender_kind = ?");
-    $stmt->execute(array_merge($ids, [clientChatOtherKind($p)]));
+    $stmt = $pdo->prepare("
+        SELECT COALESCE(MAX(id), 0) FROM client_messages
+        WHERE user_id IN ($marks) AND sender_kind = ?" . ($channel !== null ? " AND channel = ?" : "")
+    );
+    $stmt->execute(array_merge($ids, [clientChatOtherKind($p)], $channel !== null ? [$channel] : []));
     return (int) $stmt->fetchColumn();
 }
 
 /**
- * An admin's client chats: every client they manage - and for the Director,
- * every client, the ones they only read marked "observer" - the latest
- * message first, then the quiet ones by name.
+ * An admin's client chats: every client they manage - for the Director,
+ * every client - the latest message first, then the quiet ones by name.
  */
 function clientChatsFor(PDO $pdo, array $admin)
 {
     $ids = managedClientIds($pdo, $admin);
-    $observed = isDirector($admin) ? array_values(array_diff(allClientChatIds($pdo), $ids)) : [];
-    $all = array_merge($ids, $observed);
-    if (!$all) {
+    if (!$ids) {
         return [];
     }
+    $channel = clientChatChannelOf($admin);
 
-    $marks = implode(",", array_fill(0, count($all), "?"));
+    $marks = implode(",", array_fill(0, count($ids), "?"));
     $accounts = $pdo->prepare("SELECT id, name, company_name, profile_image FROM users WHERE id IN ($marks)");
-    $accounts->execute($all);
+    $accounts->execute($ids);
 
     $latest = $pdo->prepare(clientMessageSelect() . "
-        WHERE m.id IN (SELECT MAX(id) FROM client_messages WHERE user_id IN ($marks) GROUP BY user_id)
+        WHERE m.id IN (SELECT MAX(id) FROM client_messages WHERE user_id IN ($marks) AND channel = ? GROUP BY user_id)
     ");
-    $latest->execute($all);
+    $latest->execute(array_merge($ids, [$channel]));
     $lastByAccount = [];
     foreach ($latest->fetchAll(PDO::FETCH_ASSOC) as $m) {
         $lastByAccount[(int) $m["user_id"]] = $m;
     }
 
-    // Only a chat the admin is in counts as unread: an observer never reads it "for" anyone.
-    $unread = clientUnreadIn($pdo, $admin, $ids);
-    $observing = array_flip($observed);
+    $unread = clientUnreadIn($pdo, $admin, $ids, $channel);
 
-    $chats = array_map(function ($a) use ($admin, $lastByAccount, $unread, $observing) {
+    $chats = array_map(function ($a) use ($admin, $lastByAccount, $unread) {
         $id = (int) $a["id"];
         $last = $lastByAccount[$id] ?? null;
         return [
             "client" => clientChatPerson($a),
-            "access" => isset($observing[$id]) ? CLIENT_CHAT_OBSERVER : "team",
             "unread" => $unread[$id] ?? 0,
             "last"   => $last ? clientChatPreview($last, $admin) : null,
         ];
@@ -518,7 +527,7 @@ function clientChatPreview(array $m, array $p)
     ];
 }
 
-/** An account manager as the client's page shows them. */
+/** An account manager, or the Director, as the client's page shows them. */
 function clientChatManagerRow(array $a)
 {
     return [
@@ -535,8 +544,8 @@ function clientChatManagerRow(array $a)
 |--------------------------------------------------------------------------
 */
 
-/** The message $p is about to send to $account's chat, checked. Throws PortalWriteError. */
-function checkClientMessage(PDO $pdo, array $p, array $account, $rawBody)
+/** The message $p is about to send to $chat, checked. Throws PortalWriteError. */
+function checkClientMessage(PDO $pdo, array $p, array $chat, $rawBody)
 {
     $body = trim(str_replace("\r\n", "\n", (string) $rawBody));
     if ($body === "") {
@@ -545,32 +554,33 @@ function checkClientMessage(PDO $pdo, array $p, array $account, $rawBody)
     if (mb_strlen($body) > CLIENT_MESSAGE_MAX_CHARS) {
         throw new PortalWriteError("A message can be up to " . CLIENT_MESSAGE_MAX_CHARS . " characters.", 400);
     }
-    requireClientChatMember($account);
-    if ($p["kind"] === "user" && !clientChatTeam($pdo, $account["id"])) {
-        throw new PortalWriteError(CLIENT_CHAT_NO_MANAGER, 409);
+    // A client writes only to someone who is there: their own account
+    // managers, or the Director once the Director has written.
+    if ($p["kind"] === "user" && !clientChatTeam($pdo, $chat["id"], $chat["channel"])) {
+        throw new PortalWriteError($chat["channel"] === CLIENT_CHAT_DIRECTOR ? CLIENT_CHAT_NO_DIRECTOR : CLIENT_CHAT_NO_MANAGER, 409);
     }
     return $body;
 }
 
-/** Sends one message from $p into $account's chat and returns the stored row. */
-function sendClientMessage(PDO $pdo, array $p, array $account, $rawBody)
+/** Sends one message from $p into $chat and returns the stored row. */
+function sendClientMessage(PDO $pdo, array $p, array $chat, $rawBody)
 {
-    $body = checkClientMessage($pdo, $p, $account, $rawBody);
+    $body = checkClientMessage($pdo, $p, $chat, $rawBody);
 
     if (rateLimited($pdo, "client-message:" . $p["kind"] . ":" . (int) $p["id"], 30, 30, 60)) {
         throw new PortalWriteError("You're sending messages too quickly. Wait a minute and try again.", 429);
     }
 
     try {
-        $pdo->prepare("INSERT INTO client_messages (user_id, sender_kind, sender_id, sender_name, body) VALUES (?, ?, ?, ?, ?)")
-            ->execute([(int) $account["id"], $p["kind"], (int) $p["id"], mb_substr((string) $p["name"], 0, 190), $body]);
+        $pdo->prepare("INSERT INTO client_messages (user_id, channel, sender_kind, sender_id, sender_name, body) VALUES (?, ?, ?, ?, ?, ?)")
+            ->execute([(int) $chat["id"], (string) $chat["channel"], $p["kind"], (int) $p["id"], mb_substr((string) $p["name"], 0, 190), $body]);
         $messageId = (int) $pdo->lastInsertId();
     } catch (PDOException $e) {
         throw new PortalWriteError("Could not send the message.", 500);
     }
 
     // Sending means I've read everything up to my own message.
-    moveClientReadMarker($pdo, $p, $account["id"], $messageId);
+    moveClientReadMarker($pdo, $p, $chat, $messageId);
 
     return clientMessageById($pdo, $messageId);
 }
@@ -583,9 +593,8 @@ function sendClientMessage(PDO $pdo, array $p, array $account, $rawBody)
  */
 function changeClientMessage(PDO $pdo, array $p, array $chat, $id, $rawBody)
 {
-    requireClientChatMember($chat);
-    $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.id = ? AND m.user_id = ?");
-    $stmt->execute([(int) $id, (int) $chat["id"]]);
+    $stmt = $pdo->prepare(clientMessageSelect() . " WHERE m.id = ? AND m.user_id = ? AND m.channel = ?");
+    $stmt->execute([(int) $id, (int) $chat["id"], (string) $chat["channel"]]);
     $m = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$m) {
         throw new PortalWriteError("No message with that id in this chat.", 404);
@@ -600,28 +609,23 @@ function changeClientMessage(PDO $pdo, array $p, array $chat, $id, $rawBody)
     return clientMessageById($pdo, $m["id"]);
 }
 
-/**
- * Marks $p's side of $chat (openClientChat()) read up to its latest message.
- * Returns the new marker. Throws 403 for an observer, whose reading must not
- * look like an account manager's.
- */
+/** Marks $p's side of $chat (openClientChat()) read up to its latest message. Returns the new marker. */
 function markClientChatRead(PDO $pdo, array $p, array $chat)
 {
-    requireClientChatMember($chat);
-    $stmt = $pdo->prepare("SELECT COALESCE(MAX(id), 0) FROM client_messages WHERE user_id = ?");
-    $stmt->execute([(int) $chat["id"]]);
+    $stmt = $pdo->prepare("SELECT COALESCE(MAX(id), 0) FROM client_messages WHERE user_id = ? AND channel = ?");
+    $stmt->execute([(int) $chat["id"], (string) $chat["channel"]]);
     $latest = (int) $stmt->fetchColumn();
-    moveClientReadMarker($pdo, $p, $chat["id"], $latest);
+    moveClientReadMarker($pdo, $p, $chat, $latest);
     return $latest;
 }
 
-/** Moves $p's read marker forward to $messageId, never back. */
-function moveClientReadMarker(PDO $pdo, array $p, $accountId, $messageId)
+/** Moves $p's read marker in $chat forward to $messageId, never back. */
+function moveClientReadMarker(PDO $pdo, array $p, array $chat, $messageId)
 {
     $pdo->prepare("
-        INSERT INTO client_message_reads (user_id, reader_kind, reader_id, last_read_id) VALUES (?, ?, ?, ?)
+        INSERT INTO client_message_reads (user_id, channel, reader_kind, reader_id, last_read_id) VALUES (?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE last_read_id = GREATEST(last_read_id, VALUES(last_read_id))
-    ")->execute([(int) $accountId, $p["kind"], (int) $p["id"], (int) $messageId]);
+    ")->execute([(int) $chat["id"], (string) $chat["channel"], $p["kind"], (int) $p["id"], (int) $messageId]);
 }
 
 /*
@@ -629,22 +633,22 @@ function moveClientReadMarker(PDO $pdo, array $p, $accountId, $messageId)
 | Notes from the portal: the handover
 |--------------------------------------------------------------------------
 |
-| When an account manager joins or leaves a client's team, the chat says so
-| in a line of its own (sender_kind 'system'), so the client knows who they
-| are talking to now and a new account manager sees where they came in.
-| Nobody sent it: it is never unread, never emailed, never "Seen", and
+| When an account manager joins or leaves a client's team, the team chat
+| says so in a line of its own (sender_kind 'system'), so the client knows
+| who they are talking to now and a new account manager sees where they came
+| in. Nobody sent it: it is never unread, never emailed, never "Seen", and
 | nobody can edit or delete it.
 |
 */
 
-/** Writes a note from the portal into the account's chat. Nothing for an account that has no chat. */
+/** Writes a note from the portal into the account's team chat. Nothing for an account that has no chat. */
 function postClientChatNote(PDO $pdo, $accountId, $body)
 {
     if (!clientChatAccount($pdo, $accountId)) {
         return;
     }
-    $pdo->prepare("INSERT INTO client_messages (user_id, sender_kind, sender_id, sender_name, body) VALUES (?, ?, 0, '', ?)")
-        ->execute([(int) $accountId, CLIENT_MESSAGE_SYSTEM, mb_substr((string) $body, 0, CLIENT_MESSAGE_MAX_CHARS)]);
+    $pdo->prepare("INSERT INTO client_messages (user_id, channel, sender_kind, sender_id, sender_name, body) VALUES (?, ?, ?, 0, '', ?)")
+        ->execute([(int) $accountId, CLIENT_CHAT_TEAM, CLIENT_MESSAGE_SYSTEM, mb_substr((string) $body, 0, CLIENT_MESSAGE_MAX_CHARS)]);
 }
 
 /**
@@ -673,11 +677,11 @@ function noteClientManagerChange(PDO $pdo, $accountId, array $admin, $added)
 | The host has no background jobs, so the unread-count checks every open
 | portal page makes run this, at most once a minute (runClientMessageSweep()).
 |
-| Each person in a chat - the client's people, the account managers - is
-| emailed when a message from the other side has been unread for 15 minutes.
-| emailed_up_to_id then records the newest message at the time, and while it
-| is past their read marker nothing more is sent: one email, then quiet until
-| they open the chat.
+| Each person in a chat - the client's people, and the account managers or
+| the Director - is emailed when a message from the other side has been
+| unread for 15 minutes. emailed_up_to_id then records the newest message at
+| the time, and while it is past their read marker nothing more is sent: one
+| email, then quiet until they open the chat.
 */
 
 /**
@@ -695,7 +699,7 @@ function clientMessageEmailSweep(PDO $pdo, ?callable $send = null)
     }
 
     $stmt = $pdo->prepare("
-        SELECT DISTINCT user_id FROM client_messages
+        SELECT DISTINCT user_id, channel FROM client_messages
         WHERE created_at >= NOW() - INTERVAL " . CLIENT_MESSAGE_EMAIL_WINDOW_DAYS . " DAY
           AND created_at <= NOW() - INTERVAL " . CLIENT_MESSAGE_EMAIL_AFTER . " SECOND
           AND deleted_at IS NULL
@@ -703,30 +707,30 @@ function clientMessageEmailSweep(PDO $pdo, ?callable $send = null)
     $stmt->execute();
 
     $emailed = 0;
-    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $accountId) {
-        $account = clientChatAccount($pdo, $accountId);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $chatKey) {
+        $account = clientChatAccount($pdo, $chatKey["user_id"]);
         if (!$account) {
             continue;
         }
-        foreach (clientChatPeople($pdo, $accountId) as $person) {
-            $emailed += emailClientChatReader($pdo, $account, "user", $person, $send);
+        $chat = $account + ["channel" => (string) $chatKey["channel"]];
+        foreach (clientChatPeople($pdo, $account["id"]) as $person) {
+            $emailed += emailClientChatReader($pdo, $chat, "user", $person, $send);
         }
-        // The account managers, or the Director while there are none.
-        foreach (clientChatTeam($pdo, $accountId) as $manager) {
-            $emailed += emailClientChatReader($pdo, $account, "admin", $manager, $send);
+        foreach (clientChatTeam($pdo, $account["id"], $chat["channel"]) as $manager) {
+            $emailed += emailClientChatReader($pdo, $chat, "admin", $manager, $send);
         }
     }
     return $emailed;
 }
 
-/** One person's email, if one is due. 1 when it was sent, else 0. */
-function emailClientChatReader(PDO $pdo, array $account, $kind, array $person, callable $send)
+/** One person's email about $chat, if one is due. 1 when it was sent, else 0. */
+function emailClientChatReader(PDO $pdo, array $chat, $kind, array $person, callable $send)
 {
-    $accountId = (int) $account["id"];
+    $key = [(int) $chat["id"], (string) $chat["channel"]];
     $otherKind = $kind === "user" ? "admin" : "user";
 
-    $stmt = $pdo->prepare("SELECT last_read_id, emailed_up_to_id FROM client_message_reads WHERE user_id = ? AND reader_kind = ? AND reader_id = ?");
-    $stmt->execute([$accountId, $kind, (int) $person["id"]]);
+    $stmt = $pdo->prepare("SELECT last_read_id, emailed_up_to_id FROM client_message_reads WHERE user_id = ? AND channel = ? AND reader_kind = ? AND reader_id = ?");
+    $stmt->execute(array_merge($key, [$kind, (int) $person["id"]]));
     $read = $stmt->fetch(PDO::FETCH_ASSOC) ?: ["last_read_id" => 0, "emailed_up_to_id" => 0];
     $lastRead = (int) $read["last_read_id"];
 
@@ -739,9 +743,9 @@ function emailClientChatReader(PDO $pdo, array $account, $kind, array $person, c
         SELECT COUNT(*) AS unread, MAX(id) AS newest,
                SUM(created_at <= NOW() - INTERVAL " . CLIENT_MESSAGE_EMAIL_AFTER . " SECOND) AS due
         FROM client_messages
-        WHERE user_id = ? AND sender_kind = ? AND id > ? AND deleted_at IS NULL
+        WHERE user_id = ? AND channel = ? AND sender_kind = ? AND id > ? AND deleted_at IS NULL
     ");
-    $stmt->execute([$accountId, $otherKind, $lastRead]);
+    $stmt->execute(array_merge($key, [$otherKind, $lastRead]));
     $unread = $stmt->fetch(PDO::FETCH_ASSOC);
     if ((int) $unread["due"] === 0) {
         return 0;
@@ -750,18 +754,18 @@ function emailClientChatReader(PDO $pdo, array $account, $kind, array $person, c
     // Marked before sending: a mail server that is down costs this one email,
     // not an attempt every minute.
     $pdo->prepare("
-        INSERT INTO client_message_reads (user_id, reader_kind, reader_id, emailed_up_to_id) VALUES (?, ?, ?, ?)
+        INSERT INTO client_message_reads (user_id, channel, reader_kind, reader_id, emailed_up_to_id) VALUES (?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE emailed_up_to_id = VALUES(emailed_up_to_id)
-    ")->execute([$accountId, $kind, (int) $person["id"], (int) $unread["newest"]]);
+    ")->execute(array_merge($key, [$kind, (int) $person["id"], (int) $unread["newest"]]));
 
     $newest = clientMessageById($pdo, $unread["newest"]);
-    [$subject, $html] = clientChatEmail($account, $kind, $newest, (int) $unread["unread"]);
+    [$subject, $html] = clientChatEmail($chat, $kind, $newest, (int) $unread["unread"]);
 
     return $send([["email" => $person["email"], "name" => $person["name"]]], $subject, $html) > 0 ? 1 : 0;
 }
 
-/** [subject, html] of the email to someone on $kind's side about $newest. */
-function clientChatEmail(array $account, $kind, array $newest, $unread)
+/** [subject, html] of the email to someone on $kind's side of $chat about $newest. */
+function clientChatEmail(array $chat, $kind, array $newest, $unread)
 {
     if (!function_exists("adminEmailHtml")) {
         require_once __DIR__ . "/mailer.php";
@@ -772,19 +776,21 @@ function clientChatEmail(array $account, $kind, array $newest, $unread)
     $more = $unread > 1 ? $unread . " unread messages" : null;
 
     if ($kind === "user") {
+        $fromDirector = $chat["channel"] === CLIENT_CHAT_DIRECTOR;
         return [
             "New message from " . $from,
-            adminEmailHtml("You have a new message", $from . " from your account team wrote to you in the portal.",
-                ["From" => $from, "Message" => $preview, "Waiting" => $more], "messages.html", "Open Messages"),
+            adminEmailHtml("You have a new message", $from . ($fromDirector ? ", our Director," : " from your account team") . " wrote to you in the portal.",
+                ["From" => $from, "Message" => $preview, "Waiting" => $more],
+                $fromDirector ? "messages.html?chat=director" : "messages.html", "Open Messages"),
         ];
     }
 
-    $client = trim((string) $account["company_name"]) !== "" ? (string) $account["company_name"] : (string) $account["name"];
+    $client = trim((string) $chat["company_name"]) !== "" ? (string) $chat["company_name"] : (string) $chat["name"];
     return [
         "New message from " . $client,
         adminEmailHtml("A client wrote to you", $from . " at " . $client . " sent a message in the portal.",
             ["Client" => $client, "From" => $from, "Message" => $preview, "Waiting" => $more],
-            "admin-messages.html?client=" . (int) $account["id"], "Open the chat"),
+            "admin-messages.html?client=" . (int) $chat["id"], "Open the chat"),
     ];
 }
 

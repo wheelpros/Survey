@@ -1953,7 +1953,9 @@ function v1WriteHandlers()
                 return [
                     "args" => ["client" => $client, "body" => $body],
                     "summary" => "Send " . $label . " a message from you in their Messages chat: " . quoteFor($body)
-                        . ". Everyone on their account sees it, and so do their other account managers.",
+                        . ($account["channel"] === CLIENT_CHAT_DIRECTOR
+                            ? ". Everyone on their account sees it in your chat with them, which their account managers don't see."
+                            : ". Everyone on their account sees it, and so do their other account managers."),
                     "preview" => [
                         "client" => ["id" => (int) $account["id"], "name" => $account["name"], "company_name" => v1NullableString($account["company_name"])],
                         "untrusted_content" => ["body" => $body],
@@ -3276,29 +3278,30 @@ function v1WriteHandlers()
 
         // ── A client's own account ───────────────────────────────────────
 
-        // The account's chat with its account managers (client-message-writes.php).
+        // The account's chats: with its account managers, or the Director's
+        // once they have written first (client-message-writes.php).
         "send_my_message" => [
             "scope" => "self:write",
             "kind" => "user",
             "prepare" => function (PDO $pdo, array $p, array $a) {
                 $body = argText($a, "body", CLIENT_MESSAGE_MAX_CHARS);
+                $chat = argEnum($a, "chat", CLIENT_CHAT_CHANNELS, CLIENT_CHAT_TEAM);
                 ensureAdminColumns($pdo);
                 ensureClientMessageTables($pdo);
-                $account = openClientChat($pdo, $p);
+                $account = openClientChat($pdo, $p, null, $chat);
                 $body = checkClientMessage($pdo, $p, $account, $body);
-                $managers = clientChatManagers($pdo, $account["id"]);
-                $names = array_column($managers ?: clientChatTeam($pdo, $account["id"]), "name");
-                $to = $managers ? "your account manager (" . implode(", ", $names) . ")"
-                    : implode(", ", $names) . ", the Director, who answers until your account manager is assigned,";
+                $names = array_column(clientChatTeam($pdo, $account["id"], $chat), "name");
+                $to = $chat === CLIENT_CHAT_DIRECTOR ? implode(", ", $names) . ", the Director,"
+                    : "your account manager (" . implode(", ", $names) . ")";
                 return [
-                    "args" => ["body" => $body],
+                    "args" => ["body" => $body, "chat" => $chat],
                     "summary" => "Send " . $to . " a message from you: " . quoteFor($body)
                         . ". Everyone on your account sees it in Messages.",
-                    "preview" => ["account_managers" => $names, "untrusted_content" => ["body" => $body]],
+                    "preview" => ["chat" => $chat, "to" => $names, "untrusted_content" => ["body" => $body]],
                 ];
             },
             "apply" => function (PDO $pdo, array $p, array $a) {
-                $row = sendClientMessage($pdo, $p, openClientChat($pdo, $p), $a["body"]);
+                $row = sendClientMessage($pdo, $p, openClientChat($pdo, $p, null, $a["chat"] ?? CLIENT_CHAT_TEAM), $a["body"]);
                 return ["message_id" => (int) $row["id"]];
             },
         ],
