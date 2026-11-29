@@ -790,11 +790,11 @@ function renderGrid(items){
   grid.innerHTML = items.map(item => `
     <div class="card ${String(item.id) === String(selectedId) ? "selected" : ""}"
          data-id="${esc(item.id)}">
-      <div class="card-img" onclick="selectContent('${esc(item.id)}')"
+      <div class="card-img" onclick="openContent('${esc(item.id)}')"
            style="${item.media_path ? `background-image:url('${esc(item.media_path)}')` : ""}">
         <span class="badge ${esc(item.status)}">${esc(item.status)}</span>
       </div>
-      <div class="card-body" onclick="selectContent('${esc(item.id)}')">
+      <div class="card-body" onclick="openContent('${esc(item.id)}')">
         <div class="card-eyebrow">${esc(eyebrowFor(item)) || "&nbsp;"}</div>
         <h3>${esc(item.title)}</h3>
         ${cardTimes(item)}
@@ -838,6 +838,14 @@ function renderGallery(item){
   });
 
   show(0);
+}
+
+/* A card click: show the post, then bring its details into view, as the
+   client's content.html does. */
+function openContent(id){
+  selectContent(id);
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.getElementById("detailWrap").scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
 }
 
 function selectContent(id){
