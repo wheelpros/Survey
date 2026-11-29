@@ -446,6 +446,7 @@ foreach ($argv as $arg) {
 foreach ([
     "writes",
     "content-tenant",
+    "content-approval",
     "rich-text",
     "phases",
     "messages",

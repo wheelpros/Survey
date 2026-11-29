@@ -61,6 +61,7 @@ require_once __DIR__ . "/../task-writes.php";
 require_once __DIR__ . "/../inquiry-templates.php";
 require_once __DIR__ . "/../survey-submit.php";
 require_once __DIR__ . "/../content-writes.php";
+require_once __DIR__ . "/../content-approval-lib.php";
 require_once __DIR__ . "/../content-image-fetch.php";
 require_once __DIR__ . "/../admin-settings-writes.php";
 require_once __DIR__ . "/../upload-helpers.php";
@@ -1523,6 +1524,10 @@ function v1WriteHandlers()
                     }
                     throw $e;
                 }
+                // The client approved what was there before (content-approval-lib.php).
+                $saved = $pdo->prepare("SELECT * FROM content WHERE id = ?");
+                $saved->execute([(int) $a["id"]]);
+                markContentEditedSinceApproval($pdo, $post, $saved->fetch(PDO::FETCH_ASSOC) ?: $post);
                 [$eventTitle, $eventClientId] = eventContent($pdo, $a["id"]);
                 logEvent($pdo, EVENT_CONTENT_UPDATED, "content", $a["id"], $eventTitle,
                     "Edited draft \"" . $eventTitle . "\"", $eventClientId);

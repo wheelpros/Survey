@@ -2,6 +2,7 @@
 
 require_once "db.php";
 require_once "upload-helpers.php";
+require_once "content-approval-lib.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -44,6 +45,7 @@ try {
 
     ensureUserProfileColumns($pdo);
     ensureContentColumns($pdo);
+    ensureContentApprovalTables($pdo);
 
     $user = clientFromSessionToken($pdo, $token);
 
@@ -83,6 +85,12 @@ try {
 | immediately" - and is what the list is sorted by and the Dashboard
 | calendar files each post under.
 |
+| With ?approval=1 (content.html), a post the team asked the client to
+| approve (content-approval-lib.php) is in the list too, live or not: the
+| client reviews it there before it goes out. Its status is "approval"
+| until it is live. Every post carries its approval, or null. The Dashboard
+| and Forms leave the flag off and keep to live posts.
+|
 | `created_by` holds an admins.id, but content.html prints the value straight
 | into the "Created by" field - so resolve it to a name here, exactly as
 | api/admin-content.php does.
@@ -90,6 +98,7 @@ try {
 */
 
 $company = trim($user["company_name"] ?? "");
+$withApproval = ($_GET["approval"] ?? "") === "1";
 
 try {
 
@@ -110,7 +119,8 @@ try {
             c.post_date,
             c.post_time,
             c.publish_now,
-            'published' AS status,
+            IF(" . contentIsLiveSql("c") . ", 'published', 'approval') AS status,
+            c.approval_status,
             c.created_at,
             c.updated_at,
             " . contentLiveAtSql("c") . " AS live_at,
@@ -122,7 +132,10 @@ try {
         LEFT JOIN admins a
             ON a.id = c.created_by
 
-        WHERE " . contentIsLiveSql("c") . "
+        WHERE (
+                " . contentIsLiveSql("c") . "
+             OR (? = 1 AND c.approval_status IS NOT NULL AND ? <> '' AND c.client = ?)
+          )
           AND (
                 c.client IS NULL
              OR c.client = ''
@@ -132,7 +145,7 @@ try {
         ORDER BY live_at DESC, c.id DESC
     ");
 
-    $stmt->execute([contentNow(), $company, $company]);
+    $stmt->execute([contentNow(), contentNow(), $withApproval ? 1 : 0, $company, $company, $company, $company]);
 
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -141,8 +154,12 @@ try {
     ensureAttachmentsTable($pdo);
     $files = attachmentsFor($pdo, CLIENT_FILES_OWNER, array_column($rows, "id"));
 
+    $rounds = contentApprovalRounds($pdo, array_column($rows, "id"));
+
     // Every image on the post, for the detail panel's thumbnails.
     foreach ($rows as &$row) {
+        $row["approval"] = contentApprovalView($row, $rounds[(int) $row["id"]] ?? []);
+        unset($row["approval_status"]);
         $row["images"] = contentImages($row);
         unset($row["media_paths"]);
         $row["files"] = $files[(int) $row["id"]] ?? [];
