@@ -16,6 +16,7 @@ coverage/
 
 # Working notes and plans - local only.
 docs/
+.termonster
 
 # Local tool output: Playwright MCP page snapshots, editor agents.
 .playwright-mcp/
