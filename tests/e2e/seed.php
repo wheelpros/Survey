@@ -64,6 +64,10 @@ $pdo->prepare("INSERT INTO client_messages (user_id, sender_kind, sender_id, sen
 $pdo->prepare("INSERT INTO client_messages (user_id, sender_kind, sender_id, sender_name, body) VALUES (10, 'user', 30, 'Tia', 'Hello from Tia')")
     ->execute();
 
+// The Director's own chat with Acme, which Amy never sees: the Director writes first, with a payload.
+$pdo->prepare("INSERT INTO client_messages (user_id, channel, sender_kind, sender_id, sender_name, body) VALUES (10, 'director', 'admin', 1, 'Olivia', ?)")
+    ->execute(["Hi Alice " . xssMarker("client_messages.body.director")]);
+
 // Bob signs in to see his project.
 $pdo->exec("UPDATE users SET session_token = 'tok-bob' WHERE id = 11");
 

@@ -1607,16 +1607,16 @@ async function removeClientPerson(button){
 /* ── Messages ──────────────────────────────────────────────────────────────
    The client's chat (api/admin-messages.php?action=client_preview): its last
    three messages and a way into it. Only for staff who can open that chat -
-   anyone else gets a 404 and the section never appears. For the Director
-   reading a client with an account manager it is read only, and showing it
-   is logged in Tracking like opening the chat. */
+   anyone else gets a 404 and the section never appears. For the Director it
+   is the Director's own chat with the client (chat "director"), never the
+   account managers'. */
 
 let chatState = null;     // null: not loaded, or nothing to show
 
 function chatPanel(){
   if(!chatState) return "";
   const rows = chatState.messages;
-  const observer = chatState.access === "observer";
+  const director = chatState.chat === "director";
   const line = m => {
     if(m.side === "system") return `<li><span class="who">Portal</span><span class="what quiet" dir="auto">${esc(m.body)}</span></li>`;
     const who = m.mine ? "You" : m.sender.name + (m.side === "client" ? "" : " (team)");
@@ -1630,7 +1630,7 @@ function chatPanel(){
     <div class="panel" id="chatPanel">
       <div class="panel-head">
         <h2>Messages ${chatState.unread ? `<span class="badge neutral">${chatState.unread} unread</span>` : ""}</h2>
-        <p>${observer ? "This client's chat with their account manager. You can read it, not write in it." : "Your chat with this client. Everyone on their account sees it."}</p>
+        <p>${director ? "Your own chat with this client. Their account managers don't see it." : "Your chat with this client. Everyone on their account sees it."}</p>
       </div>
       ${rows.length ? `<ul class="chat-preview">${rows.map(line).join("")}</ul>` : `<div class="empty">No messages yet.</div>`}
       <div class="chat-foot">

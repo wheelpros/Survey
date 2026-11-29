@@ -64,7 +64,7 @@ body{background:#f7f8fc;color:var(--text)}
   .side-head{display:none}
   .content{padding:24px 18px}
 }
-/* ── Messages: the account's one chat with its account managers ── */
+/* ── Messages: the account's chat with its account managers, and the Director's once they write ── */
 .page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:22px}
 .create-btn{flex:none;display:inline-flex;align-items:center;gap:8px;background:var(--nav-active);color:#fff;border:none;padding:11px 18px;border-radius:10px;font:inherit;font-size:13px;font-weight:800;cursor:pointer}
 .create-btn:hover{background:#282c52}
@@ -74,6 +74,13 @@ body{background:#f7f8fc;color:var(--text)}
 .thread-head{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid #eef1f5}
 .thread-head strong{display:block;font-size:15px}
 .thread-head span{font-size:12px;color:var(--muted)}
+/* Two chats: tabs above the open one. Only there once the Director has written. */
+.chat-tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid #eef1f5;background:#fff}
+.chat-tabs[hidden]{display:none}
+.chat-tab{display:inline-flex;align-items:center;gap:8px;border:none;background:transparent;padding:9px 12px 11px;font:inherit;font-size:13px;font-weight:700;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.chat-tab:hover{color:var(--text)}
+.chat-tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--nav-active)}
+.chat-tab .tab-count{font-size:11px;font-weight:800;line-height:1;min-width:18px;padding:3px 6px;border-radius:9px;background:var(--brand);color:#fff;text-align:center}
 .av-stack{display:flex}
 .av-stack .av + .av{margin-left:-10px;border:2px solid #fff}
 .av{width:40px;height:40px;border-radius:50%;flex:none;background:#dce3ff;color:#3745a4;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;overflow:hidden}
@@ -101,8 +108,6 @@ body{background:#f7f8fc;color:var(--text)}
 .counter{font-size:11px;color:#98a2b3;text-align:right}
 .counter.over{color:var(--brand);font-weight:700}
 .composer-note{padding:14px 20px;border-top:1px solid #eef1f5;color:var(--muted);font-size:13px;background:#fff}
-/* No account manager yet: who the messages go to in the meantime. */
-.stand-in{padding:10px 20px;border-top:1px solid #f3e3b5;background:#fff8e6;color:#7a5a00;font-size:13px;line-height:1.45}
 .send-error{padding:0 20px 10px;color:var(--brand);font-size:13px;background:#fff}
 .send-error[hidden]{display:none}
 
@@ -257,6 +262,7 @@ body{background:#f7f8fc;color:var(--text)}
     </div>
 
     <div class="chat" id="chat" aria-label="Your chat with your account manager">
+      <div class="chat-tabs" id="chatTabs" role="tablist" aria-label="Your chats" hidden></div>
       <div class="thread-head" id="threadHead"></div>
       <div class="messages" id="messages" aria-live="polite">
         <div class="placeholder"><span>Loading your messages...</span></div>
@@ -301,10 +307,12 @@ document.getElementById("sideName").innerText = user.name || "User";
 setAvatarImage(user);
 
 /* ── Messages ───────────────────────────────────────────────────────────────
-   api/client-messages.php holds the account's chat with its account
-   managers. This page shows it and keeps it fresh by asking for anything
-   newer every few seconds while the tab is visible. With no account manager
-   assigned yet, the Director answers (data.director) until one is.
+   api/client-messages.php holds the account's chats: "team", with its
+   account managers, and "director", which only exists once the Director has
+   written to the client first. This page shows one at a time - tabs above it
+   once there are two (data.chats) - and keeps it fresh by asking for
+   anything newer every few seconds while the tab is visible. With no account
+   manager assigned, the team chat can be read but not written in.
 
    Your own message can be edited or deleted for 5 minutes
    (assets/message-edits.js); each poll also brings the messages edited or
@@ -313,8 +321,11 @@ setAvatarImage(user);
 const POLL_MS = 5000;
 const MAX_CHARS = 2000;
 
-let managers = [];
-let director = null;      // who answers while no account manager is assigned
+const CHAT_NAMES = { team: "Account manager", director: "Director" };
+
+let chat = new URLSearchParams(location.search).get("chat") === "director" ? "director" : "team";
+let chats = [];           // [{chat, unread}]: the chats this account has
+let managers = [];        // who the open chat is with: the account managers, or the Director
 let canSend = false;
 let messages = [];        // oldest first
 let hasOlder = false;
@@ -358,8 +369,9 @@ async function api(params, body){
   if(body){
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(body);
+    options.body = JSON.stringify(Object.assign({ chat }, body));
   }
+  if(params) params = Object.assign({ chat }, params);
   const res = await fetch("api/client-messages.php" + (params ? "?" + new URLSearchParams(params) : ""), options);
   if(res.status === 401){
     logout();
@@ -379,13 +391,15 @@ function paintBadge(count){
 
 async function load(){
   const data = await api({ action: "thread" }).catch(() => null);
+  // A link to the Director's chat before it exists: the team chat instead.
+  if(data && !data.success && chat === "director") return switchChat("team");
   if(!data || !data.success){
     document.getElementById("messages").innerHTML =
       `<div class="placeholder"><strong>${esc((data && data.message) || "Could not load your messages.")}</strong><span>Reload the page to try again.</span></div>`;
     return;
   }
+  chats = data.chats;
   managers = data.managers;
-  director = data.director;
   canSend = data.can_send;
   messages = data.messages;
   WzMessageEdits.track(messages);
@@ -394,6 +408,7 @@ async function load(){
   seenBy = data.seen_by;
   loaded = true;
 
+  renderTabs();
   renderHead();
   renderComposer();
   renderMessages();
@@ -402,8 +417,41 @@ async function load(){
   startPolling();
 }
 
+function renderTabs(){
+  const tabs = document.getElementById("chatTabs");
+  tabs.hidden = chats.length < 2;
+  if(tabs.hidden) return;
+  tabs.innerHTML = chats.map(c => {
+    const unread = c.chat === chat ? 0 : c.unread;
+    return `<button type="button" class="chat-tab" role="tab" aria-selected="${c.chat === chat}" onclick="switchChat('${c.chat}')">
+      ${esc(CHAT_NAMES[c.chat] || c.chat)}${unread ? `<span class="tab-count" aria-label="${unread} unread">${unread > 9 ? "9+" : unread}</span>` : ""}
+    </button>`;
+  }).join("");
+}
+
+function switchChat(name){
+  if(loaded && name === chat) return;
+  chat = name;
+  loaded = false;
+  messages = [];
+  if(pollTimer) clearInterval(pollTimer);
+  WzMessageEdits.end();
+  const url = new URL(location.href);
+  if(chat === "director") url.searchParams.set("chat", "director"); else url.searchParams.delete("chat");
+  history.replaceState(null, "", url);
+  document.getElementById("chat").setAttribute("aria-label", chat === "director" ? "Your chat with the Director" : "Your chat with your account manager");
+  document.getElementById("messages").innerHTML = "";
+  load();
+}
+
 function renderHead(){
   const head = document.getElementById("threadHead");
+  if(chat === "director"){
+    head.innerHTML = managers.length
+      ? `${avatar(managers[0])}<div><strong><bdi>${esc(managers[0].name)}</bdi></strong><span>Director</span></div>`
+      : `<div><strong>The Director</strong><span>Not available right now</span></div>`;
+    return;
+  }
   if(!managers.length){
     head.innerHTML = `<div><strong>Your account manager</strong><span>Not assigned yet</span></div>`;
     return;
@@ -417,12 +465,13 @@ function renderHead(){
 function renderComposer(){
   const slot = document.getElementById("composerSlot");
   if(!canSend){
-    slot.innerHTML = `<div class="composer-note">Your account manager hasn't been assigned yet. You can send messages once they have.</div>`;
+    slot.innerHTML = chat === "director"
+      ? `<div class="composer-note">The Director can't be reached here right now.</div>`
+      : `<div class="composer-note">Your account manager hasn't been assigned yet. You can send messages once they have.</div>`;
     return;
   }
-  const who = managers.length === 1 ? managers[0].name : managers.length ? "your account managers" : director.name;
+  const who = managers.length === 1 ? managers[0].name : "your account managers";
   slot.innerHTML = `
-    ${!managers.length && director ? `<div class="stand-in" role="note">Your account manager hasn't been assigned yet. Your messages go to <bdi>${esc(director.name)}</bdi>, the Director, until they are.</div>` : ""}
     <div class="send-error" id="sendError" hidden></div>
     <form class="composer" id="composer" onsubmit="event.preventDefault(); sendMessage();">
       <div class="composer-field">
@@ -435,7 +484,7 @@ function renderComposer(){
   if(window.innerWidth > 768) input.focus();
 }
 
-/* The last message from our side, marked Seen once an account manager has read it. */
+/* The last message from our side, marked Seen once the other side has read it. */
 function seenMark(){
   const ours = messages.filter(m => m.side === "client");
   const last = ours[ours.length - 1];
@@ -446,7 +495,7 @@ function seenMark(){
 function messagesHtml(){
   if(!messages.length){
     return canSend
-      ? `<div class="placeholder"><strong>No messages yet</strong><span>${managers.length ? "Ask your account manager anything" : "Ask anything"} - everyone on your account will see it.</span></div>`
+      ? `<div class="placeholder"><strong>No messages yet</strong><span>Ask your account manager anything - everyone on your account will see it.</span></div>`
       : `<div class="placeholder"><span>No messages yet.</span></div>`;
   }
   const seen = seenMark();
@@ -629,11 +678,15 @@ async function poll(){
     clock = data.clock;
     const edited = WzMessageEdits.merge(messages, data.changed);
 
+    if(data.chat !== chat) return;   // switched chats while this poll was out
     const before = JSON.stringify([seenBy, managers, canSend]);
     seenBy = data.seen_by;
-    if(JSON.stringify(data.managers) !== JSON.stringify(managers) || data.can_send !== canSend || JSON.stringify(data.director) !== JSON.stringify(director)){
+    if(JSON.stringify(data.chats) !== JSON.stringify(chats)){
+      chats = data.chats;
+      renderTabs();
+    }
+    if(JSON.stringify(data.managers) !== JSON.stringify(managers) || data.can_send !== canSend){
       managers = data.managers;
-      director = data.director;
       canSend = data.can_send;
       renderHead();
       renderComposer();
