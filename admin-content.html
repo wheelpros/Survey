@@ -616,7 +616,7 @@ function openLinkedContent(){
   if(!allContent.some(item => String(item.id) === String(id))) return;
 
   selectContent(id);
-  document.getElementById("detailWrap").scrollIntoView({behavior:"smooth", block:"start"});
+  WzReveal(document.getElementById("detailWrap"));
 }
 
 /* Every post belongs to a client, so the filter is the list of companies that
@@ -844,8 +844,7 @@ function renderGallery(item){
    client's content.html does. */
 function openContent(id){
   selectContent(id);
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.getElementById("detailWrap").scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  WzReveal(document.getElementById("detailWrap"));
 }
 
 function selectContent(id){
@@ -1055,6 +1054,7 @@ loadContent();
 <script src="assets/shell.js?v=6"></script>
 <script src="assets/lightbox.js?v=1"></script>
 <script src="assets/content-approval.js?v=1"></script>
+<script src="assets/reveal.js?v=1"></script>
 <script src="assets/sources-lock.js?v=1"></script>
 <script src="assets/role-nav.js?v=7"></script>
 </body>
