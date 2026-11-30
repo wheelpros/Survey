@@ -15,6 +15,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY src ./src
+# The CpsDesk icons the connector shows (src/icons.js).
+COPY public ./public
 
 # Configuration comes from Coolify's Environment Variables panel at
 # deploy time, not from a .env file baked into the image - env.example
