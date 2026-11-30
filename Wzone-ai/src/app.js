@@ -10,7 +10,7 @@ import { buildServer } from "./server.js";
 import { buildPortalServer } from "./portal/server.js";
 import { ALL_SCOPES } from "./portal/scopes.js";
 import { createWzoneOAuthProvider, sha256 } from "./oauth/provider.js";
-import { mountIcons } from "./icons.js";
+import { BRAND_NAME, mountIcons } from "./icons.js";
 import { pingUpstream, portalUrl } from "./wzoneClient.js";
 
 // Where the MCP endpoint lives. "/mcp" unless MCP_PATH says otherwise, e.g.
@@ -241,7 +241,7 @@ function mountPrivate(app, limiter, mcpPath) {
       issuerUrl,
       resourceServerUrl: resourceUrl,
       scopesSupported: ALL_SCOPES,
-      resourceName: "Client portal",
+      resourceName: BRAND_NAME,
       // A DCR secret that expires strands the client with no way to
       // refresh; revoking the grant is how access ends here instead.
       clientRegistrationOptions: { clientSecretExpirySeconds: 0 },

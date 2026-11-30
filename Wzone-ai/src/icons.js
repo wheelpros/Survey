@@ -1,29 +1,54 @@
-import { portalUrl } from "./wzoneClient.js";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /*
-| The connector's icon is the logo uploaded in the portal's admin Settings,
-| which the portal serves at logo.png from its database. Clients
-| find an icon one of two ways - the `icons` the server sends back from
-| initialize, or a favicon on this origin - so both point there. Without
-| either, Claude showed a broken image next to the connector's name.
+| The connector shows as CpsDesk, with the CpsDesk mark. Clients find an icon
+| one of two ways - the `icons` the server sends back from initialize, or a
+| favicon on this origin - so both serve the same files, from public/:
 |
-| The favicon paths redirect rather than copy the file, so a new upload shows
-| up without redeploying this server. 302, not 301: a permanent redirect
-| would be cached as the answer for good.
+|   cpsdesk-icon-32.png    favicon.ico
+|   cpsdesk-icon-192.png   icon.png, apple-touch-icon.png
+|   cpsdesk-icon-512.png   the large one, for serverInfo
+|
+| The `icons` need this server's own address (MCP_PUBLIC_URL). Without it -
+| a public-mode server - they fall back to the logo uploaded in the portal's
+| Settings, as before.
 */
-const LOGO_URL = portalUrl("logo.png");
 
-export function mountIcons(app) {
-  app.get(["/favicon.ico", "/icon.png", "/apple-touch-icon.png"], (req, res) => {
-    res.redirect(302, LOGO_URL);
-  });
+export const BRAND_NAME = "CpsDesk";
+
+const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
+const ICON_SIZES = [512, 192, 32];
+
+function iconFile(size) {
+  return `cpsdesk-icon-${size}.png`;
 }
 
-/**
- * The `icons` entry for an McpServer's serverInfo. No mimeType: the upload
- * accepts PNG, JPG and SVG but the address is always logo.png, so the
- * extension says nothing reliable about what is inside.
- */
+export function mountIcons(app) {
+  // An hour's cache, not forever: a new mark shows up within the day.
+  const send = (file) => (req, res) => {
+    res.set("Cache-Control", "public, max-age=3600");
+    res.type("png").sendFile(join(PUBLIC_DIR, file));
+  };
+  for (const size of ICON_SIZES) {
+    app.get(`/${iconFile(size)}`, send(iconFile(size)));
+  }
+  app.get("/favicon.ico", send(iconFile(32)));
+  app.get(["/icon.png", "/apple-touch-icon.png"], send(iconFile(192)));
+}
+
+/** The `icons` entry for an McpServer's serverInfo. */
 export function serverIcons() {
-  return { icons: [{ src: LOGO_URL }] };
+  const base = (process.env.MCP_PUBLIC_URL || "").replace(/\/+$/, "");
+  if (!base) {
+    const portal = (process.env.WZONE_BASE_URL || "").replace(/\/+$/, "");
+    return { icons: [{ src: `${portal}/logo.png` }] };
+  }
+  return {
+    icons: ICON_SIZES.map((size) => ({
+      src: `${base}/${iconFile(size)}`,
+      mimeType: "image/png",
+      sizes: [`${size}x${size}`],
+    })),
+  };
 }

@@ -97,17 +97,29 @@ describe("/mcp", () => {
 });
 
 describe("connector icon", () => {
-  it.each(["/favicon.ico", "/icon.png", "/apple-touch-icon.png"])(
-    "%s redirects to the logo uploaded in the portal's Settings",
+  it.each(["/favicon.ico", "/icon.png", "/apple-touch-icon.png", "/cpsdesk-icon-512.png"])(
+    "%s serves the CpsDesk mark as a PNG",
     async (path) => {
-      const res = await fetch(`${base}${path}`, { redirect: "manual" });
+      const res = await fetch(`${base}${path}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
 
-      expect(res.status).toBe(302);
-      expect(res.headers.get("location")).toBe(`${process.env.WZONE_BASE_URL}/logo.png`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^image\/png/);
+      // The PNG signature.
+      expect(Array.from(bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
     }
   );
 
-  it("names the same logo in serverInfo", () => {
+  it("names the CpsDesk icons in serverInfo, on this server's own address", () => {
+    vi.stubEnv("MCP_PUBLIC_URL", "https://mcp.example.test/");
+    const { icons } = serverIcons();
+    vi.unstubAllEnvs();
+
+    expect(icons.map((i) => i.src)).toEqual([512, 192, 32].map((n) => `https://mcp.example.test/cpsdesk-icon-${n}.png`));
+    expect(icons[0]).toMatchObject({ mimeType: "image/png", sizes: ["512x512"] });
+  });
+
+  it("falls back to the portal's uploaded logo without a public address", () => {
     expect(serverIcons()).toEqual({ icons: [{ src: `${process.env.WZONE_BASE_URL}/logo.png` }] });
   });
 });
