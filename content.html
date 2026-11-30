@@ -791,6 +791,7 @@
       })();
     </script>
     <link rel="stylesheet" href="assets/shell.css?v=8" />
+    <link rel="stylesheet" href="assets/content-approval.css?v=1" />
   <script src="/assets/clarity.js" defer></script>
   <script src="/assets/auto-dir.js?v=1" defer></script>
 <script src="assets/sanitize-html.js?v=1"></script>
@@ -1050,6 +1051,10 @@
                   <div class="caption" id="detailCaption"></div>
                 </div>
 
+                <!-- A post the team asked you to approve: Approve or Request changes,
+                     and what was said before. See renderApproval(). -->
+                <div class="ca-box" id="approval" hidden></div>
+
                 <!-- Files the team shared with the client. See renderFiles(). -->
                 <div class="field wide" id="detailFilesField" hidden>
                   <h5>Files</h5>
@@ -1208,7 +1213,7 @@
         grid.innerHTML = `<div class="empty">Loading content...</div>`;
 
         try {
-          const res = await fetch("api/user-content.php", {
+          const res = await fetch("api/user-content.php?approval=1", {
             headers: { Authorization: "Bearer " + token },
           });
 
@@ -1223,6 +1228,8 @@
           const data = await res.json();
 
           allContent = (data.success && data.content) || [];
+          // What waits for the client's approval comes first; the rest keep their order.
+          allContent.sort((a, b) => isWaiting(b) - isWaiting(a));
 
           if (!allContent.length) {
             grid.innerHTML = `<div class="empty">No content published yet.</div>`;
@@ -1244,13 +1251,14 @@
             currentPage = Math.floor(linkedIndex / PAGE_SIZE) + 1;
             applyFilters(true);
 
-            // Straight to the post itself. A frame later, so the panel has been
-            // shown and laid out before the page measures where it is.
-            requestAnimationFrame(() => {
-              document
-                .getElementById("detailWrap")
-                .scrollIntoView({ behavior: "smooth", block: "start" });
-            });
+            // Straight to the post itself - or to its approval box, for a link
+            // ending in #approval. Just after this, so the panel has been shown
+            // and laid out (a timer, not a frame: a tab opened in the background
+            // paints no frames until it is looked at).
+            setTimeout(() => {
+              const box = document.getElementById("approval");
+              WzReveal(location.hash === "#approval" && !box.hidden ? box : document.getElementById("detailWrap"));
+            }, 50);
             return;
           }
 
@@ -1416,6 +1424,7 @@
         <div class="card-eyebrow">${esc(eyebrowFor(item)) || "&nbsp;"}</div>
         <h3>${esc(item.title)}</h3>
         ${cardTimes(item)}
+        ${approvalChip(item)}
       </div>
     </div>
   `,
@@ -1477,11 +1486,7 @@
       /* A card click: show the post, then bring its details into view. */
       function openContent(id) {
         selectContent(id);
-        const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        document.getElementById("detailWrap").scrollIntoView({
-          block: "start",
-          behavior: reduce ? "auto" : "smooth",
-        });
+        WzReveal(document.getElementById("detailWrap"));
       }
 
       function fileSize(bytes) {
@@ -1586,6 +1591,48 @@
         );
         document.getElementById("detailUpdatedField").hidden =
           !wasUpdated(item);
+        renderApproval(item);
+      }
+
+      /* ── Approval ───────────────────────────────────────────────────────────────
+   A post the team asked you to approve, live or not yet: its box on the
+   details (assets/content-approval.js) and a chip on its card. */
+
+      const APPROVAL_CHIPS = {
+        pending: "Waiting for your approval",
+        approved: "Approved",
+        changes_requested: "Changes requested",
+        edited: "Updated since approved",
+      };
+
+      function isWaiting(item) {
+        return item.approval && item.approval.status === "pending" ? 1 : 0;
+      }
+
+      function approvalChip(item) {
+        const label = item.approval && APPROVAL_CHIPS[item.approval.status];
+        return label
+          ? `<span class="ca-chip ca-${esc(item.approval.status)}">${esc(label)}</span>`
+          : "";
+      }
+
+      function renderApproval(item) {
+        WzContentApproval.mountClient(document.getElementById("approval"), {
+          token,
+          id: item.id,
+          approval: item.approval,
+          onChange(approval) {
+            item.approval = approval;
+            const card = document.querySelector(
+              `#contentGrid .card[data-id="${CSS.escape(String(item.id))}"] .card-body`,
+            );
+            if (card) {
+              const old = card.querySelector(".ca-chip");
+              if (old) old.remove();
+              card.insertAdjacentHTML("beforeend", approvalChip(item));
+            }
+          },
+        });
       }
 
       function setAvatarImage(user) {
@@ -1613,5 +1660,7 @@
 <script src="assets/messages-badge.js?v=3"></script>
     <script src="assets/shell.js?v=6"></script>
     <script src="assets/lightbox.js?v=1"></script>
+    <script src="assets/content-approval.js?v=1"></script>
+    <script src="assets/reveal.js?v=1"></script>
   </body>
 </html>

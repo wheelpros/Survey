@@ -10,6 +10,7 @@ require_once "content-writes.php";
 require_once "events.php";
 require_once "upload-helpers.php";
 require_once "rich-text.php";
+require_once "content-approval-lib.php";
 
 header("Content-Type: application/json; charset=UTF-8");
 
@@ -72,6 +73,7 @@ $admin = requireAdmin($pdo);
 */
 
 ensureContentColumns($pdo);
+ensureContentApprovalTables($pdo);
 ensureNotificationsTable($pdo);
 ensureAttachmentsTable($pdo);
 
@@ -354,6 +356,11 @@ if ($_SERVER["REQUEST_METHOD"] === "GET") {
             // Files for the client: shown on their Content page once live.
             $content["client_attachments"] = attachmentsFor($pdo, CLIENT_FILES_OWNER, [$id])[$id] ?? [];
 
+            // The client's approval (content-approval-lib.php), and whether this admin may ask for it.
+            $content["approval"] = contentApprovalView($content, contentApprovalRounds($pdo, [$id])[$id] ?? []);
+            $content["can_request_approval"] = canRequestContentApproval($pdo, $admin,
+                ["id" => $id, "client" => $content["client"], "created_by" => $content["created_by_id"]]);
+
             response(
                 true,
                 "Content loaded.",
@@ -402,6 +409,7 @@ if ($_SERVER["REQUEST_METHOD"] === "GET") {
                 c.post_date,
                 c.post_time,
                 c.publish_now,
+                c.approval_status,
 
                 /* A scheduled post whose time has passed is live to clients,
                    so it reads as published here too. */
@@ -529,6 +537,25 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     |
     */
     $action = (string) ($_POST["action"] ?? "");
+
+    /*
+    | request_approval / withdraw_approval: ask the client to approve a post,
+    | or take the request back (content-approval-lib.php has the rules).
+    */
+    if ($action === "request_approval" || $action === "withdraw_approval") {
+        $contentId = (int) ($_POST["content_id"] ?? 0);
+        try {
+            $state = $action === "request_approval"
+                ? requestContentApproval($pdo, $admin, $contentId, (string) ($_POST["note"] ?? ""))
+                : withdrawContentApproval($pdo, $admin, $contentId);
+        } catch (PortalWriteError $e) {
+            response(false, $e->getMessage(), [], $e->status);
+        }
+        $rounds = contentApprovalRounds($pdo, [$contentId]);
+        response(true, $action === "request_approval" ? "Sent to the client for approval." : "Approval request taken back.", [
+            "approval" => contentApprovalView(["approval_status" => $state], $rounds[$contentId] ?? []),
+        ]);
+    }
 
     if ($action === "set_done" || $action === "set_my_status") {
 
@@ -1095,6 +1122,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             $id
         ]);
 
+        // The client approved what was there before (content-approval-lib.php).
+        markContentEditedSinceApproval($pdo, $existing, [
+            "title" => $title, "caption" => $caption ?: null, "link" => $link ?: null,
+            "media_path" => $mediaPath, "media_paths" => $mediaPaths,
+        ]);
+
         [, $eventClientId] = eventContent($pdo, $id);
         logEvent($pdo, EVENT_CONTENT_UPDATED, "content", $id, $title,
             "Edited post \"" . $title . "\""
@@ -1231,6 +1264,8 @@ if ($_SERVER["REQUEST_METHOD"] === "DELETE") {
         ");
 
         $stmt->execute([$id]);
+
+        $pdo->prepare("DELETE FROM content_approvals WHERE content_id = ?")->execute([$id]);
 
         $removedFiles = array_merge(
             deleteAttachmentRows($pdo, "content", $id),

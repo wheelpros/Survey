@@ -1,0 +1,37 @@
+/* The approval box on a post's details (assets/content-approval.js). */
+.ca-box{grid-column:1/-1;display:flex;flex-direction:column;gap:12px;padding:16px 18px;border:1px solid #e4e7ec;border-radius:14px;background:#fafbfc;scroll-margin-top:24px}
+.ca-box[hidden]{display:none}
+.ca-box h5{margin:0}
+.ca-status{display:inline-flex;align-self:flex-start;align-items:center;gap:8px;padding:5px 11px;border-radius:20px;font-size:12px;font-weight:800;background:#f2f4f7;color:#475467}
+.ca-status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.ca-status.ca-pending{background:#fff4e5;color:#b54708}
+.ca-status.ca-approved{background:#e7f6ec;color:#067647}
+.ca-status.ca-changes_requested{background:#fef3f2;color:#b42318}
+.ca-status.ca-edited{background:#eef4ff;color:#3538cd}
+.ca-form{display:flex;flex-direction:column;gap:8px;max-width:560px}
+.ca-label{font-size:13px;font-weight:700;color:#344054}
+.ca-label span{font-weight:400;color:#667085}
+.ca-form textarea{width:100%;resize:vertical;min-height:64px;border:1px solid #d0d5dd;border-radius:10px;padding:10px 12px;font:inherit;font-size:14px;line-height:1.45;background:#fff;color:#101828}
+.ca-form textarea:focus{outline:2px solid #1b1e3a;outline-offset:1px}
+.ca-actions{display:flex;flex-wrap:wrap;gap:8px}
+.ca-btn{align-self:flex-start;border:1px solid #d0d5dd;background:#fff;color:#101828;border-radius:10px;padding:9px 16px;font:inherit;font-size:13px;font-weight:800;cursor:pointer}
+.ca-btn:hover{background:#f6f7f9}
+.ca-btn.ca-primary{background:#1b1e3a;border-color:#1b1e3a;color:#fff}
+.ca-btn.ca-primary:hover{background:#282c52}
+.ca-btn:disabled{opacity:.5;cursor:not-allowed}
+.ca-btn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(27,30,58,.2)}
+.ca-error{color:#b42318;font-size:13px;margin:0}
+.ca-error[hidden]{display:none}
+.ca-history{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:12px;border-top:1px solid #eaecf0;padding-top:12px}
+.ca-history li{display:flex;flex-direction:column;gap:6px}
+.ca-history p{margin:0;font-size:13px;color:#344054;line-height:1.45}
+.ca-history time{color:#98a2b3;font-size:12px;margin-left:4px}
+.ca-history blockquote{margin:0;padding:8px 12px;border-left:3px solid #d0d5dd;background:#fff;border-radius:0 8px 8px 0;font-size:14px;line-height:1.5;color:#101828;white-space:pre-wrap;overflow-wrap:anywhere}
+.ca-answer.ca-approved strong{color:#067647}
+.ca-answer.ca-changes_requested strong{color:#b42318}
+/* On a card: the approval state under the title. */
+.ca-chip{display:inline-block;margin-top:6px;padding:3px 9px;border-radius:20px;font-size:10px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;background:#f2f4f7;color:#475467}
+.ca-chip.ca-pending{background:#fff4e5;color:#b54708}
+.ca-chip.ca-approved{background:#e7f6ec;color:#067647}
+.ca-chip.ca-changes_requested{background:#fef3f2;color:#b42318}
+.ca-chip.ca-edited{background:#eef4ff;color:#3538cd}

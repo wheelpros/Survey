@@ -69,6 +69,8 @@ const EVENT_CONTENT_DELETED       = "content.deleted";
 const EVENT_CONTENT_STATUS        = "content.status_changed";
 const EVENT_CONTENT_ASSIGNEES     = "content.assignees_changed";
 const EVENT_CONTENT_TYPE_CHANGED  = "content.type_changed";
+// Asked the client to approve a post, or took the request back.
+const EVENT_CONTENT_APPROVAL_REQUESTED = "content.approval_requested";
 
 const EVENT_FORM_CREATED          = "form.created";
 const EVENT_FORM_UPDATED          = "form.updated";

@@ -27,6 +27,7 @@
 
 require_once __DIR__ . "/_bootstrap.php";
 require_once __DIR__ . "/../content-writes.php";
+require_once __DIR__ . "/../content-approval-lib.php";
 require_once __DIR__ . "/../upload-helpers.php";
 require_once __DIR__ . "/../mailer.php"; // APP_URL, for an attachment's page_url
 
@@ -45,6 +46,7 @@ if (!empty($_GET["types"])) {
 }
 
 ensureContentColumns($pdo);
+ensureContentApprovalTables($pdo);
 
 $now = contentNow();
 $own = v1SeesAllContent($p) ? ["", []] : contentVisibleSql("c", (int) $p["id"]);
@@ -85,7 +87,7 @@ $liveAt = contentLiveAtSql("c");
 $select = "
     SELECT c.id, c.title, c.client, c.link, c.caption, c.content_type, c.type_label,
            c.platform, c.category, c.orientation, c.media_path, c.media_paths, c.post_date, c.post_time,
-           c.priority, c.due_date, c.notes, c.created_at, c.updated_at,
+           c.priority, c.due_date, c.notes, c.created_at, c.updated_at, c.created_by, c.approval_status,
            " . contentStatusSql("c") . " AS status,
            $liveAt AS live_at,
            a.name AS created_by_name
@@ -105,6 +107,8 @@ function contentItem(array $r, $captionMax)
         "platform" => v1NullableString($r["platform"]),
         // draft | scheduled | published, as clients see it right now.
         "status" => (string) $r["status"],
+        // The client's approval: null (never asked), pending, approved, changes_requested or edited.
+        "approval_status" => v1NullableString($r["approval_status"] ?? null),
         "live_at" => v1DateTime($r["live_at"]),
         "has_media" => !empty($r["media_path"]),
         "image_count" => count(contentImages($r)),
@@ -149,6 +153,9 @@ if ($id !== null) {
     $data["untrusted_content"]["notes"] = v1NullableString($row["notes"] ?? null);
     $data["created_at"] = (string) $row["created_at"];
     $data["updated_at"] = (string) $row["updated_at"];
+    // The client's approval (content-approval-lib.php): null when nobody asked.
+    $data["approval"] = contentApprovalV1(contentApprovalView($row, contentApprovalRounds($pdo, [$id])[$id] ?? []));
+    $data["can_request_approval"] = canRequestContentApproval($pdo, $p, ["id" => $id, "client" => $row["client"], "created_by" => $row["created_by"]]);
     v1Reply(200, $data);
 }
 

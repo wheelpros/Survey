@@ -61,6 +61,7 @@ require_once __DIR__ . "/../task-writes.php";
 require_once __DIR__ . "/../inquiry-templates.php";
 require_once __DIR__ . "/../survey-submit.php";
 require_once __DIR__ . "/../content-writes.php";
+require_once __DIR__ . "/../content-approval-lib.php";
 require_once __DIR__ . "/../content-image-fetch.php";
 require_once __DIR__ . "/../admin-settings-writes.php";
 require_once __DIR__ . "/../upload-helpers.php";
@@ -1523,6 +1524,10 @@ function v1WriteHandlers()
                     }
                     throw $e;
                 }
+                // The client approved what was there before (content-approval-lib.php).
+                $saved = $pdo->prepare("SELECT * FROM content WHERE id = ?");
+                $saved->execute([(int) $a["id"]]);
+                markContentEditedSinceApproval($pdo, $post, $saved->fetch(PDO::FETCH_ASSOC) ?: $post);
                 [$eventTitle, $eventClientId] = eventContent($pdo, $a["id"]);
                 logEvent($pdo, EVENT_CONTENT_UPDATED, "content", $a["id"], $eventTitle,
                     "Edited draft \"" . $eventTitle . "\"", $eventClientId);
@@ -1612,6 +1617,52 @@ function v1WriteHandlers()
             "apply" => function (PDO $pdo, array $p, array $a) {
                 ensureContentColumns($pdo);
                 return ["post_id" => $a["id"], "done" => setOwnContentDone($pdo, $a["id"], $p["id"], $a["done"]) === 1];
+            },
+        ],
+
+        // The client's approval of a post (content-approval-lib.php has the rules).
+        "request_content_approval" => [
+            "scope" => "content:write",
+            "prepare" => function (PDO $pdo, array $p, array $a) {
+                $id = argInt($a, "id");
+                $note = argText($a, "note", CONTENT_APPROVAL_NOTE_MAX, false) ?? "";
+                ensureContentApprovalTables($pdo);
+                [$post, $note] = checkContentApprovalRequest($pdo, $p, $id, $note);
+                return [
+                    "args" => ["id" => $id, "note" => $note],
+                    "summary" => "Ask " . $post["client"] . " to approve the post " . quoteFor($post["title"])
+                        . ($note !== "" ? ", with the note " . quoteFor($note) : "")
+                        . ". Everyone on their account is notified and emailed, and they can approve it or ask for changes. Nothing is published.",
+                    "preview" => [
+                        "content_id" => $id,
+                        "client" => (string) $post["client"],
+                        "untrusted_content" => ["note" => $note !== "" ? $note : null],
+                    ],
+                ];
+            },
+            "apply" => function (PDO $pdo, array $p, array $a) {
+                ensureNotificationsTable($pdo);
+                $status = requestContentApproval($pdo, $p, $a["id"], $a["note"] ?? "");
+                return ["content_id" => $a["id"], "approval_status" => $status];
+            },
+        ],
+
+        "withdraw_content_approval" => [
+            "scope" => "content:write",
+            "prepare" => function (PDO $pdo, array $p, array $a) {
+                $id = argInt($a, "id");
+                ensureContentApprovalTables($pdo);
+                $post = checkContentApprovalWithdraw($pdo, $p, $id);
+                return [
+                    "args" => ["id" => $id],
+                    "summary" => "Take back the request for " . $post["client"] . " to approve " . quoteFor($post["title"])
+                        . ". They can no longer answer it; the post goes back to where it was before you asked.",
+                    "preview" => ["content_id" => $id, "client" => (string) $post["client"]],
+                ];
+            },
+            "apply" => function (PDO $pdo, array $p, array $a) {
+                $status = withdrawContentApproval($pdo, $p, $a["id"]);
+                return ["content_id" => $a["id"], "approval_status" => $status];
             },
         ],
 
@@ -3303,6 +3354,35 @@ function v1WriteHandlers()
             "apply" => function (PDO $pdo, array $p, array $a) {
                 $row = sendClientMessage($pdo, $p, openClientChat($pdo, $p, null, $a["chat"] ?? CLIENT_CHAT_TEAM), $a["body"]);
                 return ["message_id" => (int) $row["id"]];
+            },
+        ],
+
+        // Approve a post the team asked about, or ask for changes (content-approval-lib.php).
+        "answer_content_approval" => [
+            "scope" => "self:write",
+            "kind" => "user",
+            "prepare" => function (PDO $pdo, array $p, array $a) {
+                $id = argInt($a, "id");
+                $decision = argEnum($a, "decision", ["approve", "changes"]);
+                $comment = argText($a, "comment", CONTENT_APPROVAL_NOTE_MAX, false) ?? "";
+                ensureContentApprovalTables($pdo);
+                [$post, $comment] = checkContentApprovalAnswer($pdo, $p, $id, $decision === "approve", $comment);
+                return [
+                    "args" => ["id" => $id, "decision" => $decision, "comment" => $comment],
+                    "summary" => ($decision === "approve" ? "Approve the post " : "Ask for changes to the post ") . quoteFor($post["title"])
+                        . ($comment !== "" ? ", saying " . quoteFor($comment) : "")
+                        . ". The team is told, under your name. It can't be undone; they can ask you again.",
+                    "preview" => [
+                        "content_id" => $id,
+                        "decision" => $decision,
+                        "untrusted_content" => ["comment" => $comment !== "" ? $comment : null],
+                    ],
+                ];
+            },
+            "apply" => function (PDO $pdo, array $p, array $a) {
+                ensureNotificationsTable($pdo);
+                $status = answerContentApproval($pdo, $p, $a["id"], $a["decision"] === "approve", $a["comment"] ?? "");
+                return ["content_id" => $a["id"], "approval_status" => $status];
             },
         ],
 
